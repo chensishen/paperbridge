@@ -87,6 +87,7 @@ interface AppState {
   cancelJob: (jobId: string) => Promise<void>;
   retryJob: (jobId: string) => Promise<string>;
   saveSelectionNote: (annotation?: string) => Promise<Note>;
+  saveTranslationNote: (job: Job) => Promise<Note>;
   saveAnswerNote: (answer: Answer) => Promise<Note>;
   updateNote: (noteId: string, annotation: string) => Promise<void>;
   deleteNote: (noteId: string) => Promise<void>;
@@ -433,6 +434,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     const note = await api.createNote(paper.id, {
       anchor: selectionAnchor,
       annotation,
+    });
+    set((state) => ({
+      notes: [...state.notes, note].sort(noteSort),
+      selectedNoteId: note.id,
+      sidebarTab: "notes",
+      sidebarOpen: true,
+    }));
+    return note;
+  },
+
+  saveTranslationNote: async (job) => {
+    const { paper, selectionAnchor } = get();
+    if (!paper || !selectionAnchor) throw new Error("请先在原文中选择文本。");
+    const result = job.result as
+      | { text?: string; demo?: boolean; provider?: string; scope_label?: string }
+      | null;
+    if (!result?.text) throw new Error("翻译结果不可用。");
+    const note = await api.createNote(paper.id, {
+      anchor: selectionAnchor,
+      assist_text: result.text,
+      assist_kind: "translation",
+      assist_meta: {
+        scope_type: "selection",
+        scope_label: result.scope_label ?? `选中文本 · 第 ${selectionAnchor.page} 页`,
+        language: "zh",
+        provider: result.provider ?? "mock",
+        demo: Boolean(result.demo),
+      },
     });
     set((state) => ({
       notes: [...state.notes, note].sort(noteSort),

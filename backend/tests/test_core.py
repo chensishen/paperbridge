@@ -351,3 +351,35 @@ def test_fake_cloud_is_rejected_without_consent(client: TestClient) -> None:
     finally:
         object.__setattr__(settings, "provider", original_provider)
         client.delete("/api/settings/consent/fake_cloud")
+
+
+def test_fake_cloud_marks_job_as_sent_for_deletion(client: TestClient) -> None:
+    import_fixture(client)
+    paper = current_paper(client)
+    chapter = client.get("/api/papers/current").json()["chapters"][2]
+    original_provider = settings.provider
+    object.__setattr__(settings, "provider", "fake_cloud")
+    try:
+        client.post(
+            "/api/settings/consent",
+            json={"provider": "fake_cloud", "mode": "always"},
+        )
+        response = client.post(
+            f"/api/papers/{paper['id']}/ask",
+            json={
+                "question": "What does the encoder stack?",
+                "scope_type": "chapter",
+                "chapter_id": chapter["id"],
+            },
+        )
+        job = wait_job(client, response.json()["job_id"])
+        assert job["status"] == "succeeded"
+        row = client.get(f"/api/jobs/{job['id']}").json()
+        assert row["status"] == "succeeded"
+        from app.db import fetch_one
+
+        stored = fetch_one("SELECT provider,sent_to_cloud FROM jobs WHERE id=?", (job["id"],))
+        assert stored == {"provider": "fake_cloud", "sent_to_cloud": 1}
+    finally:
+        object.__setattr__(settings, "provider", original_provider)
+        client.delete("/api/settings/consent/fake_cloud")

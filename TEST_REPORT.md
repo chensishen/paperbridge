@@ -7,13 +7,22 @@
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端核心回归 | `pytest -q backend/tests` | 18 passed |
+| 后端核心回归 | `pytest -q backend/tests` | 19 passed |
 | 前端单元测试 | `pnpm test` | 3 passed |
 | TypeScript | `pnpm lint` | passed |
 | Python lint | `ruff check backend` | passed |
 | 生产构建 | `pnpm build` | passed |
 | E2E 与截图比较 | `pnpm exec playwright test` | 4 passed |
 | axe WCAG A/AA | Playwright + axe-core | 无 serious/critical |
+
+## 双论文全功能验收
+
+使用 `Attention Is All You Need` 与 `BridgeNet: A Synthetic Test Paper`
+完成了导入、去重、切换、搜索、页码、缩放、选区、两级解释、三种范围问答、
+证据回跳、笔记、翻译、术语表、故障注入、任务取消/重试、云授权和删除状态测试。
+
+逐项提示词、操作、预期结果与实际结果见
+[`docs/TWO_PAPER_TEST_PLAYBOOK.md`](docs/TWO_PAPER_TEST_PLAYBOOK.md)。
 
 ## 覆盖的关键验收链
 

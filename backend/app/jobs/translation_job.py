@@ -35,6 +35,13 @@ async def run_translation_job(
     adapter = build_adapter(manager.settings)
     if adapter.is_cloud and not _consent_ok(adapter.name) and not _session_consent(adapter.name):
         raise AppError("CONSENT_DENIED", ERROR_MESSAGES["CONSENT_DENIED"], 403)
+    if adapter.is_cloud:
+        from ..db import execute
+
+        execute(
+            "UPDATE jobs SET provider=?,sent_to_cloud=1 WHERE id=?",
+            (adapter.name, job_id),
+        )
     glossary_rows = fetch_all(
         "SELECT term_en, term_zh FROM glossary_terms WHERE paper_id=?",
         (payload["paper_id"],),

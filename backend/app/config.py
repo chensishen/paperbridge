@@ -53,6 +53,8 @@ class Settings:
     @property
     def provider_configured(self) -> bool:
         return self.provider == "mock" or (
+            self.provider == "fake_cloud" and self.test_hooks
+        ) or (
             self.provider == "openai_compat"
             and bool(self.openai_base_url and self.openai_api_key and self.openai_model)
         )

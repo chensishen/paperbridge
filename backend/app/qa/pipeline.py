@@ -39,6 +39,13 @@ async def run_answer_job(
     has_consent = _consent_ok(adapter.name, manager.settings) or _session_consent(adapter.name)
     if adapter.is_cloud and not has_consent:
         raise AppError("CONSENT_DENIED", ERROR_MESSAGES["CONSENT_DENIED"], 403)
+    if adapter.is_cloud:
+        from ..db import execute
+
+        execute(
+            "UPDATE jobs SET provider=?,sent_to_cloud=1 WHERE id=?",
+            (adapter.name, job_id),
+        )
     manager.set_stage(job_id, "retrieving", "检索原文", None, None)
     glossary_rows = fetch_all(
         "SELECT term_en, term_zh FROM glossary_terms WHERE paper_id=?",

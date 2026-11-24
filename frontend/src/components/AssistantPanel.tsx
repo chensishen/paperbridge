@@ -55,6 +55,7 @@ export function AssistantPanel() {
   const cancelJob = useAppStore((state) => state.cancelJob);
   const retryJob = useAppStore((state) => state.retryJob);
   const saveAnswerNote = useAppStore((state) => state.saveAnswerNote);
+  const saveTranslationNote = useAppStore((state) => state.saveTranslationNote);
   const jumpTo = useAppStore((state) => state.jumpTo);
   const setStatus = useAppStore((state) => state.setStatus);
   const setAssistantTab = useAppStore((state) => state.setAssistantTab);
@@ -106,7 +107,7 @@ export function AssistantPanel() {
     () =>
       Object.values(activeJobs)
         .filter((job): job is Job => Boolean(job.kind))
-        .sort((a, b) => b.id.localeCompare(a.id))
+        .reverse()
         .slice(0, 4),
     [activeJobs],
   );
@@ -381,6 +382,14 @@ export function AssistantPanel() {
             })
           }
           onCancel={(jobId) => void cancelJob(jobId)}
+          onSaveTranslation={async (job) => {
+            try {
+              await saveTranslationNote(job);
+              setStatus("译文已保存为笔记");
+            } catch (error) {
+              setStatus(error instanceof Error ? error.message : "保存译文失败");
+            }
+          }}
         />
       )}
 
@@ -478,10 +487,12 @@ function TaskStatus({
   job,
   onCancel,
   onRetry,
+  onSaveTranslation,
 }: {
   job: Job;
   onCancel: () => void;
   onRetry: () => void;
+  onSaveTranslation?: (job: Job) => void;
 }) {
   const [long, setLong] = useState(false);
   useEffect(() => {
@@ -531,6 +542,20 @@ function TaskStatus({
           </button>
         ) : null}
       </div>
+      {job.status === "succeeded" && job.kind === "translate" &&
+      typeof (job.result as { text?: unknown } | null)?.text === "string" ? (
+        <div className="selection-translation-result">
+          <p>{(job.result as { text: string }).text}</p>
+          <button
+            type="button"
+            className="button small secondary"
+            onClick={() => onSaveTranslation?.(job)}
+          >
+            <Save size={14} aria-hidden="true" />
+            保存译文
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -654,6 +679,7 @@ function TranslationPanel({
   onAddTerm,
   onJump,
   onCancel,
+  onSaveTranslation,
 }: {
   chapterTitle: string;
   chapterId: string | null;
@@ -670,6 +696,7 @@ function TranslationPanel({
   onAddTerm: () => Promise<void>;
   onJump: (page: number, paragraphId: string) => void;
   onCancel: (jobId: string) => void;
+  onSaveTranslation: (job: Job) => void;
 }) {
   const [showGlossary, setShowGlossary] = useState(false);
   const completed = items.filter((item) => item.translation).length;
@@ -693,7 +720,13 @@ function TranslationPanel({
       </div>
       <div className="job-stack" aria-live="polite">
         {jobs.map((job) => (
-          <TaskStatus key={job.id} job={job} onCancel={() => onCancel(job.id)} onRetry={() => undefined} />
+          <TaskStatus
+            key={job.id}
+            job={job}
+            onCancel={() => onCancel(job.id)}
+            onRetry={() => undefined}
+            onSaveTranslation={onSaveTranslation}
+          />
         ))}
       </div>
       <div className="translation-scroll">

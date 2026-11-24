@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..db import connect, fetch_one
 from ..errors import AppError
-from ..models.factory import fake_cloud_adapter
+from ..models.factory import build_adapter, fake_cloud_adapter
 
 router = APIRouter()
 
@@ -30,6 +30,9 @@ class FakeCloudBody(BaseModel):
 def configure_fake_cloud(request: Request, body: FakeCloudBody) -> dict:
     ensure_test_hooks(request)
     adapter = fake_cloud_adapter()
+    if adapter is None:
+        build_adapter(request.app.state.settings)
+        adapter = fake_cloud_adapter()
     if adapter is None:
         raise AppError("FAKE_CLOUD_NOT_ACTIVE", "FakeCloud 未启用。", 409)
     adapter.state.request_status = body.request_status

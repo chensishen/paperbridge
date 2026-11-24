@@ -1414,6 +1414,26 @@ a {
   align-items: flex-end;
 }
 
+.selection-translation-result {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+  padding: 9px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.selection-translation-result p {
+  margin: 0 0 7px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.selection-translation-result .button {
+  margin-left: auto;
+}
+
 .progress-track {
   width: 100%;
   height: 4px;

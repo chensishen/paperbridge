@@ -158,6 +158,9 @@ make e2e-baseline
 
 截图基线在 `frontend/e2e/__screenshots__/`，固定 1440×900、浅色主题、Mock 提供方与固定时间。仅在界面有意变更时执行 `make e2e-baseline`。
 
+双论文逐项测试提示词、操作和实际结果见
+[docs/TWO_PAPER_TEST_PLAYBOOK.md](docs/TWO_PAPER_TEST_PLAYBOOK.md)。
+
 ## 项目结构
 
 ```text

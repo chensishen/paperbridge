@@ -61,6 +61,7 @@ export function PdfReader({ readerRef }: ReaderProps) {
       return;
     }
     let cancelled = false;
+    let loadedDocument: PDFDocumentProxy | null = null;
     const task = getDocument({
       url: `/api/papers/${paper.id}/file`,
       withCredentials: false,
@@ -68,6 +69,7 @@ export function PdfReader({ readerRef }: ReaderProps) {
     setLoadError("");
     task.promise.then(
       (loaded) => {
+        loadedDocument = loaded;
         if (!cancelled) setPdfDocument(loaded);
       },
       (reason: unknown) => {
@@ -78,7 +80,14 @@ export function PdfReader({ readerRef }: ReaderProps) {
     );
     return () => {
       cancelled = true;
-      void task.destroy();
+      // Let child page render tasks cancel before the shared PDF worker is torn down.
+      window.setTimeout(() => {
+        if (loadedDocument) {
+          void loadedDocument.destroy();
+        } else {
+          void task.destroy();
+        }
+      }, 350);
     };
   }, [paper?.id, paper?.file_missing]);
 
@@ -132,8 +141,14 @@ export function PdfReader({ readerRef }: ReaderProps) {
   }, [pdfDocument]);
 
   useEffect(() => {
-    const handleSelection = async () => {
+    const handleSelection = async (event?: Event) => {
       if (!paper) return;
+      if (
+        event?.target instanceof Element &&
+        event.target.closest(".selection-toolbar")
+      ) {
+        return;
+      }
       const selection = window.getSelection();
       const text = selection?.toString().trim() ?? "";
       if (!selection || selection.rangeCount === 0 || !text) {
@@ -599,6 +614,7 @@ function SelectionToolbar({
             : buttons[(index - 1 + buttons.length) % buttons.length];
         next?.focus();
       }}
+      onMouseDown={(event) => event.preventDefault()}
     >
       <p className="selection-preview">{anchor.quote.slice(0, 40)}{anchor.quote.length > 40 ? "…" : ""}</p>
       {hasFormula ? (
