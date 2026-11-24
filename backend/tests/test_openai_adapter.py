@@ -67,3 +67,9 @@ async def test_openai_adapter_invalid_json_retries_once(monkeypatch) -> None:
     assert calls == 2
     assert result.text == ""
     assert result.evidence == []
+
+
+def test_openai_adapter_cleans_decorated_paragraph_id() -> None:
+    from app.models.openai_compat import _clean_paragraph_id
+
+    assert _clean_paragraph_id("abc123 | p.5") == "abc123"

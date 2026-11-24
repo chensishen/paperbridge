@@ -4,6 +4,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
+
 
 def _flag(name: str) -> bool:
     return os.getenv(name, "").strip() == "1"

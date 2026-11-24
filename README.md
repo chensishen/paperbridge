@@ -105,6 +105,28 @@ data/
 
 ## 接入真实模型
 
+### 本机 Magpie 网关
+
+截图对应的 Magpie 配置如下，写入项目根目录 `.env`（已被 Git 忽略）：
+
+```bash
+PB_PROVIDER=openai_compat
+PB_OPENAI_BASE_URL=http://127.0.0.1:3425/v1
+PB_OPENAI_API_KEY=magpie
+PB_OPENAI_MODEL=group/auto-dfmodel
+```
+
+确认 Magpie 网关可用：
+
+```bash
+curl http://127.0.0.1:3425/v1/models \
+  -H 'Authorization: Bearer magpie'
+```
+
+随后执行 `make run`。首次云调用需要在界面中授权；密钥只在后端读取，不会返回前端。
+
+### 其他 OpenAI 兼容服务
+
 ```bash
 PB_PROVIDER=openai_compat \
 PB_OPENAI_BASE_URL=https://api.openai.com/v1 \

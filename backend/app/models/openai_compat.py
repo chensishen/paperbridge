@@ -90,7 +90,9 @@ class OpenAICompatibleAdapter:
             f"evidence array.\nGlossary:\n{glossary_text}"
         )
         passage_text = "\n\n".join(
-            f"[{item.paragraph_id} | p.{item.page}]\n{item.text[:1500]}" for item in passages
+            f"<paragraph id=\"{item.paragraph_id}\" page=\"{item.page}\">\n"
+            f"{item.text[:1500]}\n</paragraph>"
+            for item in passages
         )
         messages = [
             {"role": "system", "content": system},
@@ -102,7 +104,7 @@ class OpenAICompatibleAdapter:
                 data = json.loads(_strip_fence(content))
                 evidence = [
                     EvidenceClaim(
-                        paragraph_id=str(item.get("paragraph_id", "")),
+                        paragraph_id=_clean_paragraph_id(item.get("paragraph_id", "")),
                         quote=str(item.get("quote", "")),
                     )
                     for item in data.get("evidence", [])
@@ -146,3 +148,7 @@ def _strip_fence(content: str) -> str:
     value = content.strip()
     value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.IGNORECASE)
     return re.sub(r"\s*```$", "", value)
+
+
+def _clean_paragraph_id(value: object) -> str:
+    return str(value).split("|", 1)[0].strip()

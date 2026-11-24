@@ -7,7 +7,7 @@
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端核心回归 | `pytest -q backend/tests` | 19 passed |
+| 后端核心回归 | `pytest -q backend/tests` | 20 passed |
 | 前端单元测试 | `pnpm test` | 3 passed |
 | TypeScript | `pnpm lint` | passed |
 | Python lint | `ruff check backend` | passed |
@@ -23,6 +23,17 @@
 
 逐项提示词、操作、预期结果与实际结果见
 [`docs/TWO_PAPER_TEST_PLAYBOOK.md`](docs/TWO_PAPER_TEST_PLAYBOOK.md)。
+
+## 真实模型接入
+
+本机 Magpie 网关已配置为 `openai_compat`：
+
+- Base URL：`http://127.0.0.1:3425/v1`
+- 模型：`group/auto-dfmodel`
+- API 密钥：仅保存在未跟踪的 `.env`
+
+真实调用已验证：英文回答返回 4 条有效证据，后端重新校验通过，
+`support_status=supported`。API 响应和日志均不返回密钥。
 
 ## 覆盖的关键验收链
 
