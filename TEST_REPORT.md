@@ -7,7 +7,7 @@
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端核心回归 | `pytest -q backend/tests` | 17 passed |
+| 后端核心回归 | `pytest -q backend/tests` | 18 passed |
 | 前端单元测试 | `pnpm test` | 3 passed |
 | TypeScript | `pnpm lint` | passed |
 | Python lint | `ruff check backend` | passed |

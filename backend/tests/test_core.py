@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 
+import pymupdf
 from fastapi.testclient import TestClient
 
 from app.main import settings
+from app.pdf.extract import document_title
 
 from .helpers import (
     FIXTURES,
@@ -259,6 +261,16 @@ def test_fixture_manifest_matches_pdf_pages() -> None:
     assert manifest["pages"] == 12
     assert manifest["chapter_pages"]["2.1 Encoder"] == [5, 6]
     assert any("twelve identical" in item["text"] for item in manifest["paragraphs"])
+
+
+def test_document_title_falls_back_to_largest_page_heading() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((40, 30), "arXiv:1234.56789 [cs.CL]", fontsize=20)
+    page.insert_text((150, 150), "A Real Paper Title", fontsize=18)
+    page.insert_text((150, 220), "Abstract", fontsize=12)
+    assert document_title(doc, "filename") == "A Real Paper Title"
+    doc.close()
 
 
 def test_chapter_translation_writes_each_paragraph(client: TestClient) -> None:

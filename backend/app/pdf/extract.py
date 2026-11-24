@@ -196,4 +196,26 @@ def blocks_to_paragraphs(blocks: list[RawBlock]) -> list[dict[str, Any]]:
 
 def document_title(doc: fitz.Document, fallback: str) -> str:
     title = (doc.metadata or {}).get("title", "").strip()
-    return title or fallback
+    if title:
+        return title
+    if doc.page_count:
+        page = doc[0]
+        candidates: list[tuple[float, str]] = []
+        for block in page.get_text("dict").get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            x0, y0, x1, y1 = block["bbox"]
+            width = x1 - x0
+            height = y1 - y0
+            if width < page.rect.width * 0.2 or height > width * 2:
+                continue
+            for line in block.get("lines", []):
+                text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+                sizes = [float(span.get("size", 0)) for span in line.get("spans", [])]
+                if text and 5 <= len(text) <= 180 and not text.lower().startswith("arxiv:"):
+                    candidates.append((max(sizes, default=0), text))
+        if candidates:
+            inferred = max(candidates, key=lambda item: item[0])[1]
+            if normalize_text(inferred) not in {"abstract", "introduction"}:
+                return inferred
+    return fallback
