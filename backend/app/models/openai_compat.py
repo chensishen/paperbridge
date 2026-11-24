@@ -125,9 +125,10 @@ class OpenAICompatibleAdapter:
                 {
                     "role": "system",
                     "content": (
-                        "Translate the supplied English academic paragraph into "
-                        "simplified Chinese. "
-                        "Preserve formulas and do not add facts. Follow the glossary exactly.\n"
+                        "Translate the supplied English academic text into simplified Chinese. "
+                        "Output only the translation itself. Do not explain, annotate, quote the "
+                        "source, add Markdown headings, or add notes. Preserve formulas, numbers, "
+                        "citations, and line-level meaning. Follow the glossary exactly.\n"
                         f"{glossary_text}"
                     ),
                 },

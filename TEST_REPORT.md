@@ -7,7 +7,7 @@
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端核心回归 | `pytest -q backend/tests` | 20 passed |
+| 后端核心回归 | `pytest -q backend/tests` | 21 passed |
 | 前端单元测试 | `pnpm test` | 3 passed |
 | TypeScript | `pnpm lint` | passed |
 | Python lint | `ruff check backend` | passed |
@@ -34,6 +34,9 @@
 
 真实调用已验证：英文回答返回 4 条有效证据，后端重新校验通过，
 `support_status=supported`。API 响应和日志均不返回密钥。
+
+完整真实模型问答、解释、选区/章节/全文翻译结果见
+[`docs/REAL_MODEL_TEST_RESULTS.md`](docs/REAL_MODEL_TEST_RESULTS.md)。
 
 ## 覆盖的关键验收链
 

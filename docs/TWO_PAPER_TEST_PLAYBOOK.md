@@ -249,7 +249,7 @@ PB_TEST_HOOKS=1 \
 ```text
 Python lint: PASS
 TypeScript: PASS
-pytest: 20 passed
+pytest: 21 passed
 Vitest: 3 passed
 Playwright: 4 passed
 axe: no serious/critical

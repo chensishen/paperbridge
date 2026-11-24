@@ -47,6 +47,7 @@ async def run_translation_job(
         (payload["paper_id"],),
     )
     glossary = [(row["term_en"], row["term_zh"]) for row in glossary_rows]
+    warnings: list[str] = []
     manager.set_stage(job_id, "generating", "翻译选中文本", None, None)
     if payload.get("mode") == "selection":
         text = await asyncio.wait_for(
@@ -98,6 +99,17 @@ async def run_translation_job(
             adapter.translate(paragraph["text"], glossary),
             timeout=60,
         )
+        translated = translated.strip()
+        suspicious = (
+            not translated
+            or translated.startswith("```")
+            or "**原文**" in translated
+            or "**简体中文译文**" in translated
+            or len(translated) > max(400, len(paragraph["text"]) * 4)
+        )
+        if suspicious:
+            warnings.append(paragraph["id"])
+            translated = paragraph["text"]
         if manager.status(job_id) != "running":
             break
         issues = []
@@ -105,8 +117,16 @@ async def run_translation_job(
             if term_en.lower() in paragraph["text"].lower() and term_zh not in translated:
                 issues.append({"term_en": term_en, "term_zh": term_zh})
         warning = (
-            "；".join(f"术语未统一：{item['term_en']} → {item['term_zh']}" for item in issues)
-            if issues
+            "；".join(
+                [
+                    *(
+                        f"术语未统一：{item['term_en']} → {item['term_zh']}"
+                        for item in issues
+                    ),
+                    *(["翻译响应异常，已保留原文"] if paragraph["id"] in warnings else []),
+                ]
+            )
+            if issues or paragraph["id"] in warnings
             else None
         )
         with connect() as conn:
@@ -124,7 +144,7 @@ async def run_translation_job(
                     paragraph_id,
                     "zh",
                     translated,
-                    "low_confidence" if issues else "ok",
+                    "low_confidence" if issues or paragraph["id"] in warnings else "ok",
                     warning,
                     json.dumps(issues, ensure_ascii=False),
                     adapter.name,
@@ -145,5 +165,6 @@ async def run_translation_job(
     return {
         "translated": translated_count,
         "skipped": skipped,
+        "fallback_to_source": len(warnings),
         "preserved_on_cancel": translated_count if manager.status(job_id) == "cancelled" else 0,
     }

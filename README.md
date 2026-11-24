@@ -183,6 +183,9 @@ make e2e-baseline
 双论文逐项测试提示词、操作和实际结果见
 [docs/TWO_PAPER_TEST_PLAYBOOK.md](docs/TWO_PAPER_TEST_PLAYBOOK.md)。
 
+真实 Magpie 模型的逐项结果见
+[docs/REAL_MODEL_TEST_RESULTS.md](docs/REAL_MODEL_TEST_RESULTS.md)。
+
 ## 项目结构
 
 ```text

@@ -73,3 +73,21 @@ def test_openai_adapter_cleans_decorated_paragraph_id() -> None:
     from app.models.openai_compat import _clean_paragraph_id
 
     assert _clean_paragraph_id("abc123 | p.5") == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_translation_prompt_requires_plain_output(monkeypatch) -> None:
+    adapter = OpenAICompatibleAdapter("http://stub/v1", "secret", "stub-model")
+    captured: list[list[dict[str, str]]] = []
+
+    async def fake_post(messages, *, max_tokens=1200):
+        del max_tokens
+        captured.append(messages)
+        return "编码器由十二层组成。"
+
+    monkeypatch.setattr(adapter, "_post", fake_post)
+    result = await adapter.translate("The encoder has twelve layers.", [])
+    assert result == "编码器由十二层组成。"
+    prompt = captured[0][0]["content"]
+    assert "Output only the translation itself" in prompt
+    assert "Do not explain" in prompt
