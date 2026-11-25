@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("M0 smoke: home shows import region and health endpoint is ok", async ({ page, request }) => {
+  await request.post("/api/_test/reset-db");
   const health = await request.get("/api/health");
   expect(health.ok()).toBeTruthy();
   const body = await health.json();

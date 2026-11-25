@@ -13,16 +13,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.deletions import router as deletions_router
+from app.api.jobs import router as jobs_router
+from app.api.papers import router as papers_router
+from app.api.papers import run_import_job
+from app.api.search import router as search_router
 from app.clock import now
 from app.config import Settings, load_settings
 from app.db import Database, check_fts5_support
+from app.deletion.service import DeletionService
 from app.errors import register_error_handlers
+from app.jobs.manager import JobContext, JobManager
 
 logger = logging.getLogger("paperbridge")
 
 ALLOWED_ORIGINS = [
     "http://127.0.0.1:8765",
     "http://localhost:8765",
+    "http://127.0.0.1:8766",
+    "http://localhost:8766",
     "http://127.0.0.1:5173",
     "http://localhost:5173",
 ]
@@ -37,9 +46,7 @@ def cleanup_startup_state(db: Database, settings: Settings) -> None:
 
     ts = now()
     with db.write_tx() as conn:
-        # Session consents expire on backend restart (§7.4)
         conn.execute("DELETE FROM provider_consents WHERE mode = 'session'")
-        # Leftover queued/running jobs become failed SERVER_RESTARTED (§7.2)
         conn.execute(
             """
             UPDATE jobs
@@ -60,20 +67,28 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "当前 Python 的 sqlite3 未启用 FTS5 扩展，PaperBridge 需要 SQLite FTS5 支持才能启动。"
         )
     db = Database(settings.db_path)
+    job_manager = JobManager(db=db, max_concurrency=2)
+    deletion_service = DeletionService(db=db, settings=settings, job_manager=job_manager)
+
+    async def _handle_import(ctx: JobContext) -> dict[str, object]:
+        return await run_import_job(ctx, db, settings)
+
+    job_manager.register_handler("import", _handle_import)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db.initialize()
         cleanup_startup_state(db, settings)
+        await deletion_service.poll_pending_once()
         logger.info("event=startup provider=%s", settings.provider)
         yield
-        job_manager = getattr(app.state, "job_manager", None)
-        if job_manager is not None:
-            await job_manager.shutdown()
+        await job_manager.shutdown()
 
     app = FastAPI(title="PaperBridge", version="1.3.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.db = db
+    app.state.job_manager = job_manager
+    app.state.deletion_service = deletion_service
 
     app.add_middleware(
         CORSMiddleware,
@@ -93,13 +108,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "provider": app.state.settings.provider,
         }
 
-    # Test hooks mounted ONLY when PB_TEST_HOOKS=1 (§12.1)
+    app.include_router(papers_router)
+    app.include_router(search_router)
+    app.include_router(jobs_router)
+    app.include_router(deletions_router)
+
     if settings.test_hooks:
         from app.testing.hooks import router as test_hooks_router
 
         app.include_router(test_hooks_router)
 
-    # Serve static frontend dist when built and PB_SERVE_STATIC=1 or dist exists in run mode
     frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if settings.serve_static and frontend_dist.is_dir():
         assets_dir = frontend_dist / "assets"

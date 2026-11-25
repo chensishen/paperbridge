@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -13,6 +14,36 @@ from app.errors import AppError
 from app.testing.fake_cloud import fake_cloud_state
 
 router = APIRouter(prefix="/api/_test", tags=["test-hooks"])
+
+
+@router.post("/reset-db")
+async def reset_test_db(request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    settings = request.app.state.settings
+    job_manager = request.app.state.job_manager
+    await job_manager.shutdown()
+    set_override_now(None)
+    fake_cloud_state.reset()
+    with db.write_tx() as conn:
+        for tbl in (
+            "deletion_requests",
+            "provider_consents",
+            "glossary_terms",
+            "translations",
+            "jobs",
+            "notes",
+            "evidence",
+            "answers",
+            "reading_sessions",
+            "paragraphs",
+            "chapters",
+            "papers",
+        ):
+            conn.execute(f"DELETE FROM {tbl}")
+    if settings.papers_dir.exists():
+        shutil.rmtree(settings.papers_dir, ignore_errors=True)
+    settings.papers_dir.mkdir(parents=True, exist_ok=True)
+    return {"ok": True}
 
 
 class FakeCloudConfigPayload(BaseModel):
