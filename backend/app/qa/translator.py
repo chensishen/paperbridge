@@ -1,0 +1,280 @@
+"""Chapter, full-paper, and single-paragraph translation pipeline with terminology consistency checks (§9.7, §9.9, T-P1-03..08)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from typing import Any
+
+from app.clock import now
+from app.config import Settings
+from app.db import Database, new_id
+from app.errors import AppError
+from app.jobs.manager import JobContext
+from app.qa.pipeline import ensure_adapter_and_consent
+from app.qa.scope import get_chapter_subtree_ids
+
+logger = logging.getLogger("paperbridge.translator")
+
+
+def check_terminology_and_quality(
+    source_text: str,
+    translated_text: str,
+    glossary: list[tuple[str, str]],
+    has_formula: bool,
+) -> tuple[str, str | None, list[dict[str, str]]]:
+    """Check translated text against paper glossary and formula/quality heuristics (§9.7).
+
+    Returns (status, warning_str, term_issues).
+    """
+    term_issues: list[dict[str, str]] = []
+    warnings: list[str] = []
+
+    for term_en, term_zh in glossary:
+        en_clean = term_en.strip()
+        zh_clean = term_zh.strip()
+        if not en_clean or not zh_clean:
+            continue
+        # Word-boundary case-insensitive match supporting hyphenated and multi-word terms
+        pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(en_clean)}(?![A-Za-z0-9])", re.IGNORECASE)
+        if pattern.search(source_text) and zh_clean not in translated_text:
+            msg = f"术语未统一：{en_clean} → {zh_clean}"
+            term_issues.append(
+                {
+                    "term_en": en_clean,
+                    "term_zh": zh_clean,
+                    "message": msg,
+                }
+            )
+            warnings.append(msg)
+
+    status = "ok"
+    if term_issues:
+        status = "low_confidence"
+    if has_formula:
+        status = "low_confidence"
+        warnings.append("包含公式，译文可能不准确")
+    if len(source_text.strip()) >= 30 and len(translated_text.strip()) < 4:
+        status = "low_confidence"
+        warnings.append("译文内容偏短，请核对原文")
+
+    warning_str = "；".join(warnings) if warnings else None
+    return status, warning_str, term_issues
+
+
+def _record_cancelled_preserved(
+    db: Database,
+    job_id: str,
+    preserved_count: int,
+    translated_count: int,
+    skipped_count: int,
+    total: int,
+) -> None:
+    """Persist preserved-paragraph count & message on a cancelled batch translate job (T-P1-07)."""
+    msg = f"已取消，已保留 {preserved_count} 段已完成的译文"
+    result_payload = {
+        "preserved_count": preserved_count,
+        "translated_count": translated_count,
+        "skipped_count": skipped_count,
+        "total": total,
+        "message": msg,
+    }
+    with db.write_tx() as conn:
+        conn.execute(
+            """
+            UPDATE jobs
+               SET progress_text = ?,
+                   result_json = ?,
+                   updated_at = ?
+             WHERE id = ? AND status = 'cancelled'
+            """,
+            (msg, json.dumps(result_payload, ensure_ascii=False), now(), job_id),
+        )
+
+
+async def run_batch_translate_job(
+    ctx: JobContext, db: Database, settings: Settings
+) -> dict[str, Any]:
+    """Execute chapter, full-paper, or single-paragraph translation with incremental writes."""
+    ctx.check_cancelled()
+    paper_id = ctx.paper_id
+    assert paper_id is not None
+
+    mode = str(ctx.payload.get("mode") or "chapter")
+    chapter_id = ctx.payload.get("chapter_id")
+    paragraph_id = ctx.payload.get("paragraph_id")
+    force = bool(ctx.payload.get("force", False))
+
+    # Secondary backend consent & provider check
+    adapter = ensure_adapter_and_consent(db, settings)
+
+    with db.read_conn() as conn:
+        glossary_rows = conn.execute(
+            "SELECT term_en, term_zh FROM glossary_terms WHERE paper_id = ? ORDER BY created_at ASC",
+            (paper_id,),
+        ).fetchall()
+        glossary = [(r["term_en"], r["term_zh"]) for r in glossary_rows]
+
+        if mode == "paragraph":
+            if not paragraph_id:
+                raise AppError("VALIDATION", "单段翻译缺少段落编号。", status_code=422)
+            target_rows = conn.execute(
+                "SELECT * FROM paragraphs WHERE paper_id = ? AND id = ?",
+                (paper_id, paragraph_id),
+            ).fetchall()
+        elif mode == "chapter":
+            if not chapter_id:
+                raise AppError("VALIDATION", "章节翻译缺少章节编号。", status_code=422)
+            subtree = get_chapter_subtree_ids(conn, paper_id, str(chapter_id))
+            if not subtree:
+                raise AppError("SCOPE_UNAVAILABLE", "未找到指定章节。", status_code=422)
+            placeholders = ",".join("?" for _ in subtree)
+            target_rows = conn.execute(
+                f"""
+                SELECT * FROM paragraphs
+                 WHERE paper_id = ? AND chapter_id IN ({placeholders}) AND kind != 'reference'
+                 ORDER BY ord ASC
+                """,
+                [paper_id, *subtree],
+            ).fetchall()
+        elif mode == "paper":
+            # §9.7: translate in chapter order, skipping reference paragraphs
+            target_rows = conn.execute(
+                """
+                SELECT p.*
+                  FROM paragraphs p
+                  JOIN chapters c ON c.id = p.chapter_id
+                 WHERE p.paper_id = ? AND p.kind != 'reference'
+                 ORDER BY c.ord ASC, p.ord ASC
+                """,
+                (paper_id,),
+            ).fetchall()
+        else:
+            raise AppError("VALIDATION", f"不支持的翻译模式：{mode}", status_code=422)
+
+        existing_rows = conn.execute(
+            """
+            SELECT paragraph_id FROM translations
+             WHERE paper_id = ? AND target = 'zh' AND provider = ?
+            """,
+            (paper_id, adapter.name),
+        ).fetchall()
+        existing_pids = {r["paragraph_id"] for r in existing_rows}
+
+    total = len(target_rows)
+    if total == 0:
+        raise AppError("SCOPE_UNAVAILABLE", "所选范围内没有可翻译的正文段落。", status_code=422)
+
+    processed = 0
+    translated_now = 0
+    skipped = 0
+    ctx.set_progress("translating", f"正在翻译段落 0 / {total}", 0, total)
+
+    try:
+        for row in target_rows:
+            if ctx.is_cancelled():
+                _record_cancelled_preserved(
+                    db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
+                )
+                raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled")
+
+            pid = row["id"]
+            if not force and pid in existing_pids:
+                skipped += 1
+                processed += 1
+                ctx.set_progress(
+                    "translating",
+                    f"正在翻译段落 {processed} / {total}（已跳过已有译文）",
+                    processed,
+                    total,
+                )
+                continue
+
+            ctx.mark_provider_call(adapter.name, adapter.is_cloud)
+            zh_text = await adapter.translate(str(row["text"]), glossary)
+
+            if ctx.is_cancelled():
+                _record_cancelled_preserved(
+                    db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
+                )
+                raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled after model")
+
+            status, warning_str, term_issues = check_terminology_and_quality(
+                source_text=str(row["text"]),
+                translated_text=zh_text,
+                glossary=glossary,
+                has_formula=bool(row["has_formula"]),
+            )
+            ts = now()
+            with db.write_tx() as conn:
+                # §7.1 / T-P1-06: never write if job was superseded or cancelled!
+                jrow = conn.execute(
+                    "SELECT status FROM jobs WHERE id = ?", (ctx.job_id,)
+                ).fetchone()
+                if not jrow or jrow["status"] != "running":
+                    if jrow and jrow["status"] == "cancelled":
+                        # Will finalize preserved message below
+                        pass
+                    raise asyncio.CancelledError(
+                        f"Translation job {ctx.job_id} no longer running ({jrow['status'] if jrow else 'gone'})"
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO translations(
+                      id, paper_id, paragraph_id, target, text, status, warning, term_issues,
+                      provider, model, job_id, created_at
+                    ) VALUES (?, ?, ?, 'zh', ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(paragraph_id, target, provider) DO UPDATE SET
+                      text = excluded.text,
+                      status = excluded.status,
+                      warning = excluded.warning,
+                      term_issues = excluded.term_issues,
+                      model = excluded.model,
+                      job_id = excluded.job_id,
+                      created_at = excluded.created_at
+                    """,
+                    (
+                        new_id(),
+                        paper_id,
+                        pid,
+                        zh_text,
+                        status,
+                        warning_str,
+                        json.dumps(term_issues, ensure_ascii=False),
+                        adapter.name,
+                        adapter.model,
+                        ctx.job_id,
+                        ts,
+                    ),
+                )
+
+            existing_pids.add(pid)
+            translated_now += 1
+            processed += 1
+            ctx.set_progress("translating", f"正在翻译段落 {processed} / {total}", processed, total)
+    except asyncio.CancelledError:
+        _record_cancelled_preserved(
+            db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
+        )
+        raise
+
+    logger.info(
+        "event=batch_translate_completed mode=%s total=%d translated=%d skipped=%d",
+        mode,
+        total,
+        translated_now,
+        skipped,
+    )
+    return {
+        "mode": mode,
+        "chapter_id": chapter_id,
+        "paragraph_id": paragraph_id,
+        "total": total,
+        "translated_count": translated_now,
+        "skipped_count": skipped,
+        "preserved_count": translated_now + skipped,
+        "provider": adapter.name,
+    }

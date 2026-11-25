@@ -218,6 +218,56 @@ export interface DeletionRecord {
   updated_at: string;
 }
 
+export interface GlossaryTerm {
+  id: string;
+  paper_id: string;
+  term_en: string;
+  term_zh: string;
+  note: string | null;
+  created_at: string;
+}
+
+export interface TermIssue {
+  term_en: string;
+  term_zh: string;
+  message: string;
+}
+
+export interface TranslationEntry {
+  id: string;
+  text: string;
+  status: "ok" | "low_confidence";
+  warning: string | null;
+  term_issues: TermIssue[];
+  provider: string;
+  model: string | null;
+  created_at: string;
+}
+
+export interface BilingualParagraphItem {
+  paragraph_id: string;
+  chapter_id: string;
+  ord: number;
+  page: number;
+  kind: string;
+  has_formula: boolean;
+  source_text: string;
+  bboxes: number[][];
+  translation: TranslationEntry | null;
+}
+
+export interface TranslatePreview {
+  scope: "chapter" | "paper";
+  chapter_id: string | null;
+  scope_label: string;
+  paragraph_count: number;
+  char_count: number;
+  already_translated_count: number;
+  is_cloud: boolean;
+  confirm_chars: number;
+  needs_extra_confirm: boolean;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (resp.status === 204) {
@@ -474,4 +524,94 @@ export async function retryDeletionApi(deletionId: string): Promise<DeletionReco
     method: "POST",
   });
   return res.deletion;
+}
+
+export async function listGlossaryApi(paperId: string): Promise<GlossaryTerm[]> {
+  const res = await apiFetch<{ terms: GlossaryTerm[] }>(`/api/papers/${paperId}/glossary`);
+  return res.terms;
+}
+
+export async function createGlossaryTermApi(
+  paperId: string,
+  payload: { term_en: string; term_zh: string; note?: string }
+): Promise<GlossaryTerm> {
+  const res = await apiFetch<{ term: GlossaryTerm }>(`/api/papers/${paperId}/glossary`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.term;
+}
+
+export async function updateGlossaryTermApi(
+  termId: string,
+  payload: { term_en?: string; term_zh?: string; note?: string }
+): Promise<GlossaryTerm> {
+  const res = await apiFetch<{ term: GlossaryTerm }>(`/api/glossary/${termId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.term;
+}
+
+export async function deleteGlossaryTermApi(termId: string): Promise<void> {
+  await apiFetch<{ deleted: boolean }>(`/api/glossary/${termId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listTranslationsApi(
+  paperId: string,
+  chapterId?: string | null
+): Promise<BilingualParagraphItem[]> {
+  const qs = chapterId ? `?chapter_id=${encodeURIComponent(chapterId)}` : "";
+  const res = await apiFetch<{ items: BilingualParagraphItem[] }>(
+    `/api/papers/${paperId}/translations${qs}`
+  );
+  return res.items;
+}
+
+export async function getTranslatePreviewApi(
+  paperId: string,
+  scope: "chapter" | "paper",
+  chapterId?: string | null
+): Promise<TranslatePreview> {
+  const sp = new URLSearchParams({ scope });
+  if (chapterId) sp.set("chapter_id", chapterId);
+  return apiFetch<TranslatePreview>(`/api/papers/${paperId}/translate-preview?${sp.toString()}`);
+}
+
+export async function translateChapterApi(
+  paperId: string,
+  chapterId: string,
+  force = false
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chapter_id: chapterId, force }),
+  });
+}
+
+export async function translatePaperApi(
+  paperId: string,
+  force = false
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope: "paper", force }),
+  });
+}
+
+export async function translateParagraphApi(
+  paperId: string,
+  paragraphId: string
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paragraph_id: paragraphId, force: true }),
+  });
 }

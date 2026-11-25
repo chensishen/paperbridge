@@ -26,6 +26,7 @@ class Settings:
     confirm_chars: int
     test_hooks: bool
     serve_static: bool
+    model_timeout_sec: float = 55.0
 
     @property
     def db_path(self) -> Path:
@@ -71,6 +72,7 @@ def load_settings() -> Settings:
     confirm_chars = int(os.environ.get("PB_CONFIRM_CHARS", "50000") or "50000")
     test_hooks = os.environ.get("PB_TEST_HOOKS", "").strip() == "1"
     serve_static = os.environ.get("PB_SERVE_STATIC", "").strip() == "1"
+    model_timeout_sec = float(os.environ.get("PB_MODEL_TIMEOUT_SEC", "55") or "55")
 
     return Settings(
         data_dir=data_dir,
@@ -90,4 +92,5 @@ def load_settings() -> Settings:
         confirm_chars=confirm_chars,
         test_hooks=test_hooks,
         serve_static=serve_static,
+        model_timeout_sec=model_timeout_sec,
     )

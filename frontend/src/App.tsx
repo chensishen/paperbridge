@@ -49,6 +49,7 @@ import {
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
+import { TranslationPanel } from "./components/TranslationPanel";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
 
 interface CurrentPaperResponse {
@@ -1770,14 +1771,29 @@ export function App(): React.ReactElement {
               </div>
 
               <div style={{ display: rightTab === "translate" ? "block" : "none" }}>
-                <p style={{ fontSize: "0.84rem", color: "var(--pb-text-muted)", marginTop: 0 }}>
-                  在正文中选中句子点击“翻译”即可获得局部译文；章节与全文中英对照及术语表将在 M6 启用。
-                </p>
+                <TranslationPanel
+                  paperId={currentPaper.id}
+                  chapters={chapters}
+                  activeChapterId={activeChapter?.id ?? null}
+                  providerSettings={providerSettings}
+                  paperFileMissing={currentPaper.file_missing}
+                  withCloudConsent={withCloudConsent}
+                  onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {
+                    runWithDraftGuard(() => {
+                      recordReturnPositionIfEmpty(triggerEl);
+                      setActiveHighlight({ page: pg, bboxes, quote });
+                      setPageInput(String(pg));
+                      readerRef.current?.jumpToPosition(pg, 0);
+                    });
+                  }}
+                  onAnnounce={announce}
+                />
               </div>
             </div>
 
-            {/* Bottom Ask Input Form */}
-            <form
+            {/* Bottom Ask Input Form (shown in Q&A tab) */}
+            {rightTab === "qa" && (
+              <form
               onSubmit={(e) => void handleSubmitAsk(e)}
               style={{
                 padding: "10px 12px",
@@ -1845,6 +1861,7 @@ export function App(): React.ReactElement {
                 </button>
               </div>
             </form>
+            )}
           </aside>
         </div>
       )}

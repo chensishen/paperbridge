@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from app.db import Database
 from app.errors import AppError
+from app.models.mock import get_adapter
 from app.pdf.normalize import normalize_text, text_sha256
-from app.qa.scope import resolve_scope_paragraphs
+from app.qa.scope import get_chapter_subtree_ids, resolve_scope_paragraphs
 
 router = APIRouter(prefix="/api", tags=["qa"])
 
@@ -34,6 +35,7 @@ class ExplainRequest(BaseModel):
 class TranslateRequest(BaseModel):
     anchor: dict[str, Any] | None = None
     chapter_id: str | None = None
+    paragraph_id: str | None = None
     scope: Literal["paper"] | None = None
     force: bool = False
 
@@ -198,12 +200,19 @@ async def translate_endpoint(
             raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
 
     modes = sum(
-        1 for x in (payload.anchor is not None, payload.chapter_id is not None, payload.scope == "paper") if x
+        1
+        for x in (
+            payload.anchor is not None,
+            payload.chapter_id is not None,
+            payload.paragraph_id is not None,
+            payload.scope == "paper",
+        )
+        if x
     )
     if modes != 1:
         raise AppError(
             "VALIDATION",
-            "翻译请求须在 anchor、chapter_id、scope='paper' 中三选一。",
+            "翻译请求须在 anchor、chapter_id、paragraph_id、scope='paper' 中四选一。",
             status_code=422,
         )
 
@@ -219,6 +228,20 @@ async def translate_endpoint(
             payload={
                 "mode": "selection",
                 "anchor": payload.anchor,
+            },
+            dedupe_key=dedupe_key,
+        )
+        return {"job_id": job_id}
+
+    if payload.paragraph_id is not None:
+        dedupe_key = f"translate:{paper_id}:para:{payload.paragraph_id}:zh"
+        job_id = job_manager.submit(
+            kind="translate",
+            paper_id=paper_id,
+            payload={
+                "mode": "paragraph",
+                "paragraph_id": payload.paragraph_id,
+                "force": True,
             },
             dedupe_key=dedupe_key,
         )
@@ -249,6 +272,162 @@ async def translate_endpoint(
         dedupe_key=dedupe_key,
     )
     return {"job_id": job_id}
+
+
+@router.get("/papers/{paper_id}/translations")
+async def list_translations(
+    paper_id: str,
+    request: Request,
+    chapter_id: str | None = None,
+) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    settings = request.app.state.settings
+    try:
+        active_provider = get_adapter(settings).name
+    except AppError:
+        active_provider = settings.provider
+
+    with db.read_conn() as conn:
+        paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if not paper:
+            raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
+
+        if chapter_id:
+            subtree = get_chapter_subtree_ids(conn, paper_id, chapter_id)
+            if not subtree:
+                raise AppError("CHAPTER_NOT_FOUND", "未找到指定章节。", status_code=404)
+            placeholders = ",".join("?" for _ in subtree)
+            para_rows = conn.execute(
+                f"""
+                SELECT * FROM paragraphs
+                 WHERE paper_id = ? AND chapter_id IN ({placeholders}) AND kind != 'reference'
+                 ORDER BY ord ASC
+                """,
+                [paper_id, *subtree],
+            ).fetchall()
+        else:
+            para_rows = conn.execute(
+                """
+                SELECT p.*
+                  FROM paragraphs p
+                  JOIN chapters c ON c.id = p.chapter_id
+                 WHERE p.paper_id = ? AND p.kind != 'reference'
+                 ORDER BY c.ord ASC, p.ord ASC
+                """,
+                (paper_id,),
+            ).fetchall()
+
+        tr_rows = conn.execute(
+            """
+            SELECT * FROM translations
+             WHERE paper_id = ? AND target = 'zh'
+             ORDER BY rowid DESC
+            """,
+            (paper_id,),
+        ).fetchall()
+
+    # Prefer active provider translation; fall back to most recent translation for paragraph
+    tr_by_pid: dict[str, sqlite3.Row] = {}
+    for tr in tr_rows:
+        pid = tr["paragraph_id"]
+        if pid not in tr_by_pid or tr["provider"] == active_provider:
+            if pid not in tr_by_pid or tr_by_pid[pid]["provider"] != active_provider:
+                tr_by_pid[pid] = tr
+
+    items: list[dict[str, Any]] = []
+    for p in para_rows:
+        tr = tr_by_pid.get(p["id"])
+        items.append(
+            {
+                "paragraph_id": p["id"],
+                "chapter_id": p["chapter_id"],
+                "ord": int(p["ord"]),
+                "page": int(p["page"]),
+                "kind": p["kind"],
+                "has_formula": bool(p["has_formula"]),
+                "source_text": p["text"],
+                "bboxes": json.loads(p["bboxes"]),
+                "translation": (
+                    {
+                        "id": tr["id"],
+                        "text": tr["text"],
+                        "status": tr["status"],
+                        "warning": tr["warning"],
+                        "term_issues": json.loads(tr["term_issues"] or "[]"),
+                        "provider": tr["provider"],
+                        "model": tr["model"],
+                        "created_at": tr["created_at"],
+                    }
+                    if tr
+                    else None
+                ),
+            }
+        )
+    return {"items": items, "provider": active_provider}
+
+
+@router.get("/papers/{paper_id}/translate-preview")
+async def get_translate_preview(
+    paper_id: str,
+    request: Request,
+    scope: Literal["chapter", "paper"] = "paper",
+    chapter_id: str | None = None,
+) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    settings = request.app.state.settings
+    try:
+        adapter = get_adapter(settings)
+        is_cloud = adapter.is_cloud
+        provider_name = adapter.name
+    except AppError:
+        is_cloud = settings.provider != "mock"
+        provider_name = settings.provider
+
+    with db.read_conn() as conn:
+        paper = conn.execute("SELECT id, title FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if not paper:
+            raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
+
+        if scope == "chapter":
+            if not chapter_id:
+                raise AppError("VALIDATION", "缺少 chapter_id。", status_code=422)
+            ch = conn.execute(
+                "SELECT title, page_start, page_end FROM chapters WHERE id = ? AND paper_id = ?",
+                (chapter_id, paper_id),
+            ).fetchone()
+            if not ch:
+                raise AppError("CHAPTER_NOT_FOUND", "未找到指定章节。", status_code=404)
+            subtree = get_chapter_subtree_ids(conn, paper_id, chapter_id)
+            placeholders = ",".join("?" for _ in subtree)
+            rows = conn.execute(
+                f"SELECT id, text FROM paragraphs WHERE paper_id = ? AND chapter_id IN ({placeholders}) AND kind != 'reference'",
+                [paper_id, *subtree],
+            ).fetchall()
+            scope_label = f"当前章节：{ch['title']}（p{ch['page_start']}–{ch['page_end']}）"
+        else:
+            rows = conn.execute(
+                "SELECT id, text FROM paragraphs WHERE paper_id = ? AND kind != 'reference'",
+                (paper_id,),
+            ).fetchall()
+            scope_label = f"全文：{paper['title']}"
+
+        translated_count = conn.execute(
+            "SELECT COUNT(*) FROM translations WHERE paper_id = ? AND target = 'zh' AND provider = ?",
+            (paper_id, provider_name),
+        ).fetchone()[0]
+
+    char_count = sum(len(str(r["text"])) for r in rows)
+    return {
+        "scope": scope,
+        "chapter_id": chapter_id,
+        "scope_label": scope_label,
+        "paragraph_count": len(rows),
+        "char_count": char_count,
+        "already_translated_count": int(translated_count),
+        "is_cloud": is_cloud,
+        "confirm_chars": settings.confirm_chars,
+        "needs_extra_confirm": bool(is_cloud and char_count > settings.confirm_chars),
+    }
 
 
 @router.get("/papers/{paper_id}/answers")

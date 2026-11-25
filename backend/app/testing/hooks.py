@@ -19,9 +19,18 @@ router = APIRouter(prefix="/api/_test", tags=["test-hooks"])
 
 class SetProviderPayload(BaseModel):
     provider: str = "mock"
+    api_format: str = "auto"
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = ""
+    anthropic_base_url: str = ""
+    anthropic_api_key: str = ""
+    anthropic_model: str = ""
+    gemini_base_url: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = ""
+    confirm_chars: int | None = None
+    model_timeout_sec: float | None = None
 
 
 @router.post("/set-provider")
@@ -30,13 +39,31 @@ async def set_test_provider(payload: SetProviderPayload, request: Request) -> di
     updated = replace(
         cur,
         provider=payload.provider,
+        api_format=payload.api_format,
         openai_base_url=payload.openai_base_url,
         openai_api_key=payload.openai_api_key,
         openai_model=payload.openai_model,
+        anthropic_base_url=payload.anthropic_base_url,
+        anthropic_api_key=payload.anthropic_api_key,
+        anthropic_model=payload.anthropic_model,
+        gemini_base_url=payload.gemini_base_url,
+        gemini_api_key=payload.gemini_api_key,
+        gemini_model=payload.gemini_model,
+        confirm_chars=payload.confirm_chars if payload.confirm_chars is not None else cur.confirm_chars,
+        model_timeout_sec=(
+            payload.model_timeout_sec
+            if payload.model_timeout_sec is not None
+            else cur.model_timeout_sec
+        ),
     )
     request.app.state.settings = updated
     request.app.state.deletion_service.settings = updated
-    return {"ok": True, "provider": updated.provider}
+    return {
+        "ok": True,
+        "provider": updated.provider,
+        "api_format": updated.api_format,
+        "confirm_chars": updated.confirm_chars,
+    }
 
 
 @router.post("/reset-db")
@@ -51,9 +78,18 @@ async def reset_test_db(request: Request) -> dict[str, Any]:
     reset_settings = replace(
         settings,
         provider="mock",
+        api_format="auto",
         openai_base_url="",
         openai_api_key="",
         openai_model="",
+        anthropic_base_url="",
+        anthropic_api_key="",
+        anthropic_model="",
+        gemini_base_url="",
+        gemini_api_key="",
+        gemini_model="",
+        confirm_chars=50000,
+        model_timeout_sec=55.0,
     )
     request.app.state.settings = reset_settings
     request.app.state.deletion_service.settings = reset_settings

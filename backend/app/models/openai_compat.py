@@ -347,35 +347,27 @@ def build_cloud_adapter(settings: Settings, provider_name: str) -> ModelAdapter:
         )
     elif provider_name == "anthropic":
         resolved_fmt = "anthropic"
-        base_url, api_key, model = (
-            settings.anthropic_base_url,
-            settings.anthropic_api_key,
-            settings.anthropic_model,
-        )
+        base_url = settings.anthropic_base_url or settings.openai_base_url
+        api_key = settings.anthropic_api_key or settings.openai_api_key
+        model = settings.anthropic_model or settings.openai_model
     elif provider_name == "gemini":
         resolved_fmt = "gemini"
-        base_url, api_key, model = (
-            settings.gemini_base_url,
-            settings.gemini_api_key,
-            settings.gemini_model,
-        )
+        base_url = settings.gemini_base_url or settings.openai_base_url
+        api_key = settings.gemini_api_key or settings.openai_api_key
+        model = settings.gemini_model or settings.openai_model
     elif provider_name in ("openai_compat", "openai", "chat_completions"):
         if fmt in ("responses", "anthropic", "gemini", "chat_completions"):
             resolved_fmt = fmt
         else:
             resolved_fmt = "chat_completions"
         if resolved_fmt == "anthropic":
-            base_url, api_key, model = (
-                settings.anthropic_base_url,
-                settings.anthropic_api_key,
-                settings.anthropic_model,
-            )
+            base_url = settings.anthropic_base_url or settings.openai_base_url
+            api_key = settings.anthropic_api_key or settings.openai_api_key
+            model = settings.anthropic_model or settings.openai_model
         elif resolved_fmt == "gemini":
-            base_url, api_key, model = (
-                settings.gemini_base_url,
-                settings.gemini_api_key,
-                settings.gemini_model,
-            )
+            base_url = settings.gemini_base_url or settings.openai_base_url
+            api_key = settings.gemini_api_key or settings.openai_api_key
+            model = settings.gemini_model or settings.openai_model
         else:
             base_url, api_key, model = (
                 settings.openai_base_url,
@@ -395,4 +387,5 @@ def build_cloud_adapter(settings: Settings, provider_name: str) -> ModelAdapter:
         base_url=base_url,
         api_key=api_key,
         model=model,
+        timeout_sec=settings.model_timeout_sec,
     )

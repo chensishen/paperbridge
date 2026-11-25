@@ -227,7 +227,12 @@ class JobManager:
                         return
 
                 handler = self._handlers[ctx.kind]
-                result = await asyncio.wait_for(handler(ctx), timeout=65.0)
+                job_timeout = (
+                    300.0
+                    if ctx.kind == "translate" and ctx.payload.get("mode") in ("chapter", "paper")
+                    else 65.0
+                )
+                result = await asyncio.wait_for(handler(ctx), timeout=job_timeout)
 
                 if ctx.is_cancelled():
                     return
