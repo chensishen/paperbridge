@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   apiFetch,
   ChapterItem,
+  createNoteApi,
   fetchAllParagraphs,
+  listNotesApi,
+  NoteItem,
   openPaperApi,
   PaperSummary,
   ParagraphItem,
@@ -10,7 +13,10 @@ import {
   SearchHit,
   searchPaperApi,
 } from "./api/client";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ExportPreview } from "./components/ExportPreview";
 import { ImportDialog } from "./components/ImportDialog";
+import { NotesController, NotesPanel } from "./components/NotesPanel";
 import { Reader, ReaderHandle } from "./components/Reader";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { Sidebar } from "./components/Sidebar";
@@ -32,13 +38,25 @@ export function App(): React.ReactElement {
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
   const [initialSession, setInitialSession] = useState<ReadingSession | null>(null);
   const [paragraphs, setParagraphs] = useState<ParagraphItem[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
   const [papersList, setPapersList] = useState<PaperSummary[]>([]);
 
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showExportPreview, setShowExportPreview] = useState(false);
   const [showPapersMenu, setShowPapersMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [pendingGuardedAction, setPendingGuardedAction] = useState<(() => void) | null>(null);
   const [pageInput, setPageInput] = useState("1");
   const [askDraft, setAskDraft] = useState("");
+  const notesControllerRef = useRef<NotesController | null>(null);
+
+  const runWithDraftGuard = useCallback((action: () => void) => {
+    if (notesControllerRef.current?.hasUnsavedDraft()) {
+      setPendingGuardedAction(() => action);
+    } else {
+      action();
+    }
+  }, []);
 
   const {
     breakpoint,
@@ -114,6 +132,7 @@ export function App(): React.ReactElement {
           setCurrentPaper(null);
           setChapters([]);
           setParagraphs([]);
+          setNotes([]);
           setInitialSession(null);
           return;
         }
@@ -127,8 +146,12 @@ export function App(): React.ReactElement {
             resetForNewPaper();
           }
         }
-        const paras = await fetchAllParagraphs(cur.paper.id);
+        const [paras, noteItems] = await Promise.all([
+          fetchAllParagraphs(cur.paper.id),
+          listNotesApi(cur.paper.id),
+        ]);
         setParagraphs(paras);
+        setNotes(noteItems);
       } catch (err) {
         if (err instanceof TypeError) {
           setBackendOffline(true);
@@ -259,34 +282,62 @@ export function App(): React.ReactElement {
   };
 
   const handleSelectChapter = (ch: ChapterItem, triggerEl: HTMLElement) => {
+    runWithDraftGuard(() => {
+      if (!currentPaper || !readerRef.current) return;
+      if (ch.page_start < 1 || ch.page_start > currentPaper.page_count) {
+        setInlineNavError("无法定位该章节");
+        return;
+      }
+      setInlineNavError(null);
+      recordReturnPositionIfEmpty(triggerEl);
+      setPageInput(String(ch.page_start));
+      readerRef.current.jumpToPosition(ch.page_start, 0);
+      if (breakpoint === "narrow") {
+        setLeftCollapsed(true);
+      }
+    });
+  };
+
+  const handleSelectSearchHit = (hit: SearchHit, triggerEl: HTMLElement) => {
+    runWithDraftGuard(() => {
+      if (!currentPaper || !readerRef.current) return;
+      setInlineNavError(null);
+      recordReturnPositionIfEmpty(triggerEl);
+      const minY = hit.bboxes.length ? Math.min(...hit.bboxes.map((b) => b[1])) : 0;
+      const ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
+      setActiveHighlight({
+        page: hit.page,
+        paragraphId: hit.paragraph_id,
+        bboxes: hit.bboxes,
+        quote: hit.snippet.replace(/^…|…$/g, ""),
+      });
+      setPageInput(String(hit.page));
+      readerRef.current.jumpToPosition(hit.page, ratio);
+      if (breakpoint === "narrow") {
+        setLeftCollapsed(true);
+      }
+    });
+  };
+
+  const handleLocateNote = (note: NoteItem, triggerEl: HTMLElement) => {
     if (!currentPaper || !readerRef.current) return;
-    if (ch.page_start < 1 || ch.page_start > currentPaper.page_count) {
-      setInlineNavError("无法定位该章节");
+    if (!note.anchor_valid) {
+      setInlineNavError("锚点失效，无法定位该笔记对应的原文");
       return;
     }
     setInlineNavError(null);
     recordReturnPositionIfEmpty(triggerEl);
-    setPageInput(String(ch.page_start));
-    readerRef.current.jumpToPosition(ch.page_start, 0);
-    if (breakpoint === "narrow") {
-      setLeftCollapsed(true);
-    }
-  };
-
-  const handleSelectSearchHit = (hit: SearchHit, triggerEl: HTMLElement) => {
-    if (!currentPaper || !readerRef.current) return;
-    setInlineNavError(null);
-    recordReturnPositionIfEmpty(triggerEl);
-    const minY = hit.bboxes.length ? Math.min(...hit.bboxes.map((b) => b[1])) : 0;
+    const bboxes = note.relocated_bboxes ?? [];
+    const minY = bboxes.length ? Math.min(...bboxes.map((b) => b[1])) : 0;
     const ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
     setActiveHighlight({
-      page: hit.page,
-      paragraphId: hit.paragraph_id,
-      bboxes: hit.bboxes,
-      quote: hit.snippet.replace(/^…|…$/g, ""),
+      page: note.page,
+      paragraphId: note.paragraph_id ?? undefined,
+      bboxes,
+      quote: note.quote,
     });
-    setPageInput(String(hit.page));
-    readerRef.current.jumpToPosition(hit.page, ratio);
+    setPageInput(String(note.page));
+    readerRef.current.jumpToPosition(note.page, ratio);
     if (breakpoint === "narrow") {
       setLeftCollapsed(true);
     }
@@ -414,13 +465,12 @@ export function App(): React.ReactElement {
     await loadPaperData(info.fileRestored);
   };
 
-  const handleToolbarAction = (action: "explain" | "ask" | "translate" | "save") => {
-    if (!selection?.anchor) return;
-    const matchedParas = paragraphs.filter((p) =>
-      selection.anchor?.paragraph_ids.includes(p.id)
-    );
+  const handleToolbarAction = async (action: "explain" | "ask" | "translate" | "save") => {
+    if (!selection?.anchor || !currentPaper) return;
+    const anchor = selection.anchor;
+    const matchedParas = paragraphs.filter((p) => anchor.paragraph_ids.includes(p.id));
     const bboxes = matchedParas.flatMap((p) => p.bboxes);
-    setPinnedSelection({ anchor: selection.anchor, bboxes });
+    setPinnedSelection({ anchor, bboxes });
 
     if (action === "ask" || action === "explain") {
       setRightCollapsed(false);
@@ -430,7 +480,19 @@ export function App(): React.ReactElement {
       setRightCollapsed(false);
       setRightTab("translate");
     } else if (action === "save") {
-      setLeftTab("notes");
+      try {
+        const created = await createNoteApi(currentPaper.id, { anchor, annotation: "" });
+        const updatedList = await listNotesApi(currentPaper.id);
+        setNotes(updatedList);
+        setLeftCollapsed(false);
+        setLeftTab("notes");
+        announce("已保存为新笔记");
+        window.setTimeout(() => {
+          notesControllerRef.current?.expandAndFocusNote(created.id);
+        }, 40);
+      } catch {
+        setInlineNavError("保存笔记失败，请重试。");
+      }
     }
     setSelection(null);
   };
@@ -617,7 +679,7 @@ export function App(): React.ReactElement {
             <button
               type="button"
               data-testid="pb-topbar-import-btn"
-              onClick={() => setShowImportModal(true)}
+              onClick={() => runWithDraftGuard(() => setShowImportModal(true))}
               style={{
                 minHeight: "30px",
                 padding: "4px 10px",
@@ -971,7 +1033,24 @@ export function App(): React.ReactElement {
               onSelectChapter={handleSelectChapter}
               onSelectSearchHit={handleSelectSearchHit}
               onRetrySearch={() => void executeSearch()}
-              onSwitchTab={(tab: LeftTab) => setLeftTab(tab)}
+              onSwitchTab={(tab: LeftTab) => {
+                if (tab === useAppStore.getState().leftTab) {
+                  setLeftCollapsed(false);
+                  return;
+                }
+                runWithDraftGuard(() => setLeftTab(tab));
+              }}
+              notesSlot={
+                <NotesPanel
+                  notes={notes}
+                  onNotesChanged={setNotes}
+                  onLocateNote={handleLocateNote}
+                  onOpenExportPreview={() => setShowExportPreview(true)}
+                  onAnnounce={announce}
+                  onGuardAction={runWithDraftGuard}
+                  controllerRef={notesControllerRef}
+                />
+              }
             />
           </div>
 
@@ -1130,8 +1209,60 @@ export function App(): React.ReactElement {
       {selection && (
         <SelectionToolbar
           selection={selection}
-          onAction={handleToolbarAction}
+          onAction={(act) => void handleToolbarAction(act)}
           onClose={() => setSelection(null)}
+        />
+      )}
+
+      {showExportPreview && currentPaper && (
+        <ExportPreview
+          paperId={currentPaper.id}
+          notesCount={notes.length}
+          onClose={() => setShowExportPreview(false)}
+        />
+      )}
+
+      {pendingGuardedAction && (
+        <ConfirmDialog
+          testId="pb-unsaved-draft-dialog"
+          title="存在未保存的批注修改"
+          description="当前笔记有尚未保存的批注内容，是否先保存再离开？"
+          onCancel={() => setPendingGuardedAction(null)}
+          actions={[
+            {
+              id: "continue",
+              label: "继续编辑",
+              variant: "secondary",
+              autoFocus: true,
+              onClick: () => setPendingGuardedAction(null),
+            },
+            {
+              id: "discard",
+              label: "放弃修改",
+              variant: "danger",
+              onClick: () => {
+                notesControllerRef.current?.discardActiveDraft();
+                const fn = pendingGuardedAction;
+                setPendingGuardedAction(null);
+                fn();
+              },
+            },
+            {
+              id: "save-and-leave",
+              label: "保存并离开",
+              variant: "primary",
+              onClick: async () => {
+                const ok = await notesControllerRef.current?.saveActiveDraft();
+                if (ok) {
+                  const fn = pendingGuardedAction;
+                  setPendingGuardedAction(null);
+                  fn();
+                } else {
+                  setPendingGuardedAction(null);
+                }
+              },
+            },
+          ]}
         />
       )}
 

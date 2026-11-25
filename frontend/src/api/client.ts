@@ -99,6 +99,30 @@ export interface JobObject {
   updated_at: string;
 }
 
+export interface NoteItem {
+  id: string;
+  paper_id: string;
+  page: number;
+  paragraph_id: string | null;
+  anchor: AnchorObject;
+  anchor_valid: boolean;
+  chapter_title: string;
+  relocated_bboxes: number[][];
+  quote: string;
+  assist_text: string | null;
+  assist_kind: "explain" | "answer" | "translation" | null;
+  assist_ref: string | null;
+  assist_scope_type: string | null;
+  assist_scope_label: string | null;
+  assist_level: string | null;
+  assist_language: string | null;
+  assist_provider: string | null;
+  assist_demo: boolean;
+  annotation: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (resp.status === 204) {
@@ -183,4 +207,66 @@ export async function openPaperApi(paperId: string): Promise<PaperSummary> {
     method: "POST",
   });
   return res.paper;
+}
+
+export async function listNotesApi(paperId: string): Promise<NoteItem[]> {
+  const res = await apiFetch<{ notes: NoteItem[] }>(`/api/papers/${paperId}/notes`);
+  return res.notes;
+}
+
+export async function createNoteApi(
+  paperId: string,
+  payload: {
+    anchor: AnchorObject;
+    assist_text?: string | null;
+    assist_kind?: "explain" | "answer" | "translation" | null;
+    assist_ref?: string | null;
+    assist_meta?: {
+      scope_type?: string | null;
+      scope_label?: string | null;
+      level?: string | null;
+      language?: string | null;
+      provider?: string | null;
+      demo?: boolean;
+    };
+    annotation?: string;
+  }
+): Promise<NoteItem> {
+  const res = await apiFetch<{ note: NoteItem }>(`/api/papers/${paperId}/notes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.note;
+}
+
+export async function patchNoteApi(noteId: string, annotation: string): Promise<NoteItem> {
+  const res = await apiFetch<{ note: NoteItem }>(`/api/notes/${noteId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ annotation }),
+  });
+  return res.note;
+}
+
+export async function deleteNoteApi(noteId: string): Promise<void> {
+  await apiFetch<void>(`/api/notes/${noteId}`, { method: "DELETE" });
+}
+
+export async function exportNotesMarkdownApi(
+  paperId: string
+): Promise<{ text: string; bytes: Uint8Array; filename: string }> {
+  const resp = await fetch(`/api/papers/${paperId}/notes/export.md`);
+  if (!resp.ok) {
+    throw new ApiRequestError(resp.status, {
+      code: "EXPORT_FAILED",
+      message: "导出笔记失败，请重试。",
+    });
+  }
+  const buf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const text = new TextDecoder("utf-8").decode(bytes);
+  const encodedName = resp.headers.get("X-PB-Export-Filename");
+  const filename = encodedName ? decodeURIComponent(encodedName) : "paper-notes.md";
+  return { text, bytes, filename };
 }

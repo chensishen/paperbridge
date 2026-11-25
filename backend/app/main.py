@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.deletions import router as deletions_router
 from app.api.jobs import router as jobs_router
+from app.api.notes import router as notes_router
 from app.api.papers import router as papers_router
 from app.api.papers import run_import_job
 from app.api.search import router as search_router
@@ -113,6 +114,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(papers_router)
     app.include_router(search_router)
     app.include_router(jobs_router)
+    app.include_router(notes_router)
     app.include_router(deletions_router)
 
     if settings.test_hooks:
