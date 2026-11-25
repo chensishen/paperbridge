@@ -1,0 +1,1073 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { GlobalWorkerOptions, getDocument, PDFDocumentProxy, TextLayer } from "pdfjs-dist";
+import {
+  AnchorObject,
+   fetchAllParagraphs,
+  PaperSummary,
+  ParagraphItem,
+  ReadingSession,
+  resolveAnchorApi,
+  saveReadingSessionApi,
+} from "../api/client";
+import { useAppStore } from "../store/appStore";
+
+GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+
+const PAGE_GAP = 16;
+const DEFAULT_PAGE_W = 595;
+const DEFAULT_PAGE_H = 842;
+
+export interface ReaderHandle {
+  jumpToPosition: (
+    page: number,
+    scrollRatio?: number,
+    overrideScale?: number,
+    overrideMode?: "numeric" | "fit"
+  ) => void;
+  applyZoom: (target: number | "fit") => void;
+  getEffectiveScale: () => number;
+}
+
+interface ReaderProps {
+  paper: PaperSummary;
+  initialSession: ReadingSession | null;
+  paragraphs: ParagraphItem[];
+  onOpenImport: () => void;
+  onNetworkError: () => void;
+  onNetworkRecovered: () => void;
+}
+
+interface PageDimensions {
+  width: number;
+  height: number;
+}
+
+interface PdfPageCanvasProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  baseWidth: number;
+  baseHeight: number;
+  isNearViewport: boolean;
+  forceFailRender: boolean;
+  onRetryRender: (pageNumber: number) => void;
+  pageParagraphs: ParagraphItem[];
+  focusedParaId: string | null;
+  onFocusPara: (paraId: string) => void;
+  onActivatePara: (para: ParagraphItem) => void;
+  activeHighlight: {
+    page: number;
+    paragraphId?: string;
+    bboxes: number[][];
+    quote?: string;
+  } | null;
+  pinnedBboxes: number[][];
+}
+
+const PdfPageSlot = React.memo(function PdfPageSlot({
+  pdfDoc,
+  pageNumber,
+  scale,
+  baseWidth,
+  baseHeight,
+  isNearViewport,
+  forceFailRender,
+  onRetryRender,
+  pageParagraphs,
+  focusedParaId,
+  onFocusPara,
+  onActivatePara,
+  activeHighlight,
+  pinnedBboxes,
+}: PdfPageCanvasProps): React.ReactElement {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [renderFailed, setRenderFailed] = useState(false);
+
+  const widthPx = Math.round(baseWidth * scale);
+  const heightPx = Math.round(baseHeight * scale);
+
+  useEffect(() => {
+    if (forceFailRender) {
+      setRenderFailed(true);
+      return;
+    }
+    setRenderFailed(false);
+    if (!isNearViewport) {
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: { cancel: () => void; promise: Promise<unknown> } | null = null;
+    let textLayerInstance: TextLayer | null = null;
+
+    const run = async () => {
+      try {
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+
+        const canvas = canvasRef.current;
+        const textContainer = textLayerRef.current;
+        if (!canvas || !textContainer) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas 2D context unavailable");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        textContainer.innerHTML = "";
+        textContainer.style.setProperty("--scale-factor", String(scale));
+
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+        if (cancelled) return;
+
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+
+        textLayerInstance = new TextLayer({
+          textContentSource: textContent,
+          container: textContainer,
+          viewport,
+        });
+        await textLayerInstance.render();
+        if (cancelled) return;
+
+        // Apply span-level highlight when activeHighlight quote matches spans on this page (§9.2)
+        if (activeHighlight && activeHighlight.page === pageNumber && activeHighlight.quote) {
+          const normQuote = activeHighlight.quote.replace(/\s+/g, " ").trim().toLowerCase();
+          const probe = normQuote.slice(0, 28);
+          const spans = Array.from(textContainer.querySelectorAll("span"));
+          spans.forEach((sp) => {
+            const st = (sp.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+            if (st.length >= 4 && (normQuote.includes(st) || (probe && st.includes(probe)))) {
+              sp.classList.add("pb-span-highlight");
+            }
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const errName = (err as { name?: string })?.name;
+          if (errName !== "RenderingCancelledException") {
+            setRenderFailed(true);
+          }
+        }
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      if (textLayerInstance) {
+        try {
+          textLayerInstance.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [pdfDoc, pageNumber, scale, isNearViewport, forceFailRender, activeHighlight]);
+
+  const pageHighlight = activeHighlight && activeHighlight.page === pageNumber ? activeHighlight : null;
+
+  return (
+    <div
+      role="region"
+      aria-label={`第 ${pageNumber} 页`}
+      data-page={pageNumber}
+      data-testid={`pb-pdf-page-${pageNumber}`}
+      style={{
+        position: "relative",
+        width: `${widthPx}px`,
+        height: `${heightPx}px`,
+        margin: `0 auto ${PAGE_GAP}px`,
+        background: "#ffffff",
+        boxShadow: "0 1px 4px rgba(15, 23, 42, 0.14)",
+        overflow: "hidden",
+        flexShrink: 0,
+      }}
+    >
+      {renderFailed ? (
+        <div
+          data-testid={`pb-page-render-error-${pageNumber}`}
+          style={{
+            inset: 0,
+            position: "absolute",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "10px",
+            padding: "20px",
+            background: "var(--pb-surface)",
+            color: "var(--pb-danger)",
+            border: "1px solid var(--pb-danger)",
+          }}
+        >
+          <span>此页渲染失败（第 {pageNumber} 页）</span>
+          <button
+            type="button"
+            onClick={() => onRetryRender(pageNumber)}
+            style={{
+              minHeight: "32px",
+              padding: "6px 14px",
+              borderRadius: "6px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              cursor: "pointer",
+            }}
+          >
+            重试
+          </button>
+        </div>
+      ) : isNearViewport ? (
+        <>
+          <canvas ref={canvasRef} style={{ display: "block" }} />
+
+          {/* Layer 1: paragraph bbox highlights (§9.2) */}
+          {pageHighlight?.bboxes.map((bb, i) => (
+            <div
+              key={`hl-${i}`}
+              className="pb-bbox-highlight"
+              style={{
+                left: `${bb[0] * scale}px`,
+                top: `${bb[1] * scale}px`,
+                width: `${Math.max(4, (bb[2] - bb[0]) * scale)}px`,
+                height: `${Math.max(4, (bb[3] - bb[1]) * scale)}px`,
+              }}
+            />
+          ))}
+
+          {/* Layer 2: accessible & verifiable quote highlight marker (§9.2, T-32) */}
+          {pageHighlight && pageHighlight.bboxes.length > 0 && (
+            <div
+              data-testid="pb-active-highlight"
+              style={{
+                position: "absolute",
+                left: `${pageHighlight.bboxes[0][0] * scale}px`,
+                top: `${pageHighlight.bboxes[0][1] * scale}px`,
+                width: `${Math.max(8, (pageHighlight.bboxes[0][2] - pageHighlight.bboxes[0][0]) * scale)}px`,
+                height: `${Math.max(8, (pageHighlight.bboxes[0][3] - pageHighlight.bboxes[0][1]) * scale)}px`,
+                background: "rgba(234, 179, 8, 0.22)",
+                pointerEvents: "none",
+                color: "transparent",
+                overflow: "hidden",
+                fontSize: "1px",
+                zIndex: 1,
+              }}
+            >
+              {pageHighlight.quote ?? ""}
+            </div>
+          )}
+
+          {/* Persistent custom selection mark (.pb-selection-mark, §9.2) */}
+          {pinnedBboxes.map((bb, i) => (
+            <div
+              key={`pin-${i}`}
+              className="pb-selection-mark"
+              data-testid="pb-selection-mark"
+              style={{
+                left: `${bb[0] * scale}px`,
+                top: `${bb[1] * scale}px`,
+                width: `${Math.max(4, (bb[2] - bb[0]) * scale)}px`,
+                height: `${Math.max(4, (bb[3] - bb[1]) * scale)}px`,
+              }}
+            />
+          ))}
+
+          {/* Formula subtle indicator badge on formula paragraphs (§9.2) */}
+          {pageParagraphs
+            .filter((p) => p.has_formula && p.bboxes.length > 0)
+            .map((p) => (
+              <span
+                key={`fbadge-${p.id}`}
+                data-testid="pb-page-formula-badge"
+                title="包含公式"
+                style={{
+                  position: "absolute",
+                  left: `${Math.max(2, p.bboxes[0][0] * scale - 22)}px`,
+                  top: `${p.bboxes[0][1] * scale}px`,
+                  fontSize: "10px",
+                  padding: "1px 3px",
+                  borderRadius: "3px",
+                  background: "var(--pb-warn-bg)",
+                  color: "var(--pb-warn)",
+                  border: "1px solid var(--pb-warn)",
+                  pointerEvents: "none",
+                  zIndex: 3,
+                }}
+              >
+                ∑
+              </span>
+            ))}
+
+          {/* Keyboard-focusable paragraph overlays for J/K/Enter flow (§9.5, T-45) */}
+          {pageParagraphs.map((p) => {
+            if (!p.bboxes.length) return null;
+            const minX = Math.min(...p.bboxes.map((b) => b[0]));
+            const minY = Math.min(...p.bboxes.map((b) => b[1]));
+            const maxX = Math.max(...p.bboxes.map((b) => b[2]));
+            const maxY = Math.max(...p.bboxes.map((b) => b[3]));
+            const isFocused = focusedParaId === p.id;
+            return (
+              <div
+                key={p.id}
+                role="button"
+                tabIndex={isFocused ? 0 : -1}
+                aria-label={`第 ${pageNumber} 页段落：${p.text.slice(0, 40)}`}
+                data-paragraph-id={p.id}
+                className="pb-para-focus-ring"
+                onFocus={() => onFocusPara(p.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onActivatePara(p);
+                  }
+                }}
+                style={{
+                  left: `${minX * scale - 2}px`,
+                  top: `${minY * scale - 2}px`,
+                  width: `${Math.max(16, (maxX - minX) * scale + 4)}px`,
+                  height: `${Math.max(16, (maxY - minY) * scale + 4)}px`,
+                }}
+              />
+            );
+          })}
+
+          <div ref={textLayerRef} className="textLayer" />
+        </>
+      ) : (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "#94a3b8",
+            fontSize: "0.85rem",
+          }}
+        >
+          第 {pageNumber} 页
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
+  { paper, initialSession, paragraphs, onOpenImport, onNetworkError, onNetworkRecovered },
+  ref
+): React.ReactElement {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [fileMissing, setFileMissing] = useState<boolean>(paper.file_missing);
+  const [pageDims, setPageDims] = useState<PageDimensions>({
+    width: DEFAULT_PAGE_W,
+    height: DEFAULT_PAGE_H,
+  });
+  const [containerWidth, setContainerWidth] = useState<number>(800);
+  const [recoveredFailPages, setRecoveredFailPages] = useState<Set<number>>(new Set());
+  const [focusedParaId, setFocusedParaId] = useState<string | null>(null);
+
+  const programmaticLockUntilRef = useRef<number>(0);
+  const pendingScrollTargetRef = useRef<{ page: number; ratio: number } | null>(null);
+  const userNavigatedRef = useRef<boolean>(false);
+  const jumpLandingPageRef = useRef<number | null>(null);
+  const initialRestoredPaperRef = useRef<string | null>(null);
+  const saveSessionTimerRef = useRef<number | null>(null);
+  const hasUserInteractedOrRestoredRef = useRef<boolean>(false);
+  const onNetworkErrorRef = useRef(onNetworkError);
+  const onNetworkRecoveredRef = useRef(onNetworkRecovered);
+  onNetworkErrorRef.current = onNetworkError;
+  onNetworkRecoveredRef.current = onNetworkRecovered;
+
+  const {
+    currentPage,
+    scrollRatio,
+    scale,
+    scaleMode,
+    singleKeyEnabled,
+    activeHighlight,
+    pinnedSelection,
+    returnPosition,
+    setViewportPosition,
+    setScaleState,
+    clearReturnPosition,
+    setSelection,
+    setPinnedSelection,
+  } = useAppStore();
+
+  // Read ?pb_fail_page=N test hook only when VITE_TEST_HOOKS=1 (§12.1)
+  const forcedFailPage = useMemo(() => {
+    if (import.meta.env.VITE_TEST_HOOKS !== "1" || typeof window === "undefined") {
+      return null;
+    }
+    const val = new URLSearchParams(window.location.search).get("pb_fail_page");
+    if (!val) return null;
+    const n = Number.parseInt(val, 10);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }, []);
+
+  const effectiveScale = useMemo(() => {
+    if (scaleMode === "fit") {
+      const usable = Math.max(240, containerWidth - 36);
+      return Math.max(0.4, Math.min(3.5, Number((usable / pageDims.width).toFixed(3))));
+    }
+    return scale;
+  }, [scaleMode, containerWidth, pageDims.width, scale]);
+
+  const pageHeightPx = Math.round(pageDims.height * effectiveScale);
+  const pageStridePx = pageHeightPx + PAGE_GAP;
+
+  const computeScrollTopFor = useCallback(
+    (page: number, ratio: number, targetScale: number) => {
+      const clampedPage = Math.max(1, Math.min(paper.page_count, page));
+      const clampedRatio = Math.max(0, Math.min(1, ratio));
+      const h = Math.round(pageDims.height * targetScale);
+      const stride = h + PAGE_GAP;
+      // 16px top padding in container
+      return 16 + (clampedPage - 1) * stride + clampedRatio * h;
+    },
+    [paper.page_count, pageDims.height]
+  );
+
+  // Measure container width while preserving (currentPage, scrollRatio) in fit mode (§9.6)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const w = el.clientWidth;
+      if (w > 0) {
+        setContainerWidth((prev) => {
+          if (Math.abs(prev - w) >= 2) {
+            if (useAppStore.getState().scaleMode === "fit" && initialRestoredPaperRef.current === paper.id) {
+              const st = useAppStore.getState();
+              pendingScrollTargetRef.current = { page: st.currentPage, ratio: st.scrollRatio };
+            }
+            return w;
+          }
+          return prev;
+        });
+      }
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [paper.id]);
+
+  // Apply pending scroll target synchronously after zoom/fit resize
+  useLayoutEffect(() => {
+    const target = pendingScrollTargetRef.current;
+    const el = scrollContainerRef.current;
+    if (!target || !el || !pdfDoc) return;
+    pendingScrollTargetRef.current = null;
+    programmaticLockUntilRef.current = Date.now() + 400;
+    el.scrollTop = computeScrollTopFor(target.page, target.ratio, effectiveScale);
+    setViewportPosition(target.page, target.ratio);
+  }, [effectiveScale, pdfDoc, computeScrollTopFor, setViewportPosition]);
+
+  // Load PDF document via local PDF.js assets
+  useEffect(() => {
+    setFileMissing(paper.file_missing);
+    if (paper.file_missing) {
+      setPdfDoc(null);
+      return;
+    }
+
+    let cancelled = false;
+    const loadingTask = getDocument({
+      url: `/api/papers/${paper.id}/file`,
+      cMapUrl: "/pdfjs/cmaps/",
+      cMapPacked: true,
+      standardFontDataUrl: "/pdfjs/standard_fonts/",
+    });
+
+    loadingTask.promise
+      .then(async (doc) => {
+        if (cancelled) {
+          await doc.destroy();
+          return;
+        }
+        const firstPage = await doc.getPage(1);
+        const vp1 = firstPage.getViewport({ scale: 1.0 });
+        setPageDims({ width: vp1.width || DEFAULT_PAGE_W, height: vp1.height || DEFAULT_PAGE_H });
+        setPdfDoc(doc);
+        onNetworkRecoveredRef.current();
+      })
+      .catch(async (err) => {
+        if (cancelled) return;
+        const status = (err as { status?: number })?.status;
+        if (status === 409) {
+          setFileMissing(true);
+        } else {
+          // Verify whether file_missing on server or backend unreachable
+          try {
+            const check = await fetch(`/api/papers/${paper.id}/file`, {
+              headers: { Range: "bytes=0-15" },
+            });
+            if (check.status === 409) {
+              setFileMissing(true);
+            }
+          } catch {
+            onNetworkErrorRef.current();
+          }
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      void loadingTask.destroy();
+    };
+  }, [paper.id, paper.file_missing]);
+
+  // Restore saved reading session once PDF document is ready (§9.2, T-14)
+  useEffect(() => {
+    if (!pdfDoc || initialRestoredPaperRef.current === paper.id) return;
+    initialRestoredPaperRef.current = paper.id;
+
+    // If caller already requested a jump before pdfDoc finished loading, honor that jump!
+    if (userNavigatedRef.current) {
+      const st = useAppStore.getState();
+      const el = scrollContainerRef.current;
+      if (el) {
+        programmaticLockUntilRef.current = Date.now() + 450;
+        el.scrollTop = computeScrollTopFor(st.currentPage, st.scrollRatio, effectiveScale);
+      }
+      hasUserInteractedOrRestoredRef.current = true;
+      return;
+    }
+
+    const sess = initialSession ?? { page: 1, scroll_ratio: 0, scale: 1.0, updated_at: "" };
+    const initScale = sess.scale > 0 ? sess.scale : 1.0;
+    setScaleState(initScale, "numeric");
+    pendingScrollTargetRef.current = { page: sess.page, ratio: sess.scroll_ratio };
+    const el = scrollContainerRef.current;
+    if (el) {
+      programmaticLockUntilRef.current = Date.now() + 450;
+      el.scrollTop = computeScrollTopFor(sess.page, sess.scroll_ratio, initScale);
+      setViewportPosition(sess.page, sess.scroll_ratio);
+    }
+    hasUserInteractedOrRestoredRef.current = true;
+  }, [pdfDoc, paper.id, initialSession, effectiveScale, computeScrollTopFor, setScaleState, setViewportPosition]);
+
+  // Persist reading session debounced 500ms with 3 silent retries (§9.2, §9.6)
+  const scheduleReadingSessionSave = useCallback(
+    (page: number, ratio: number, sc: number) => {
+      if (!hasUserInteractedOrRestoredRef.current) return;
+      if (saveSessionTimerRef.current !== null) {
+        window.clearTimeout(saveSessionTimerRef.current);
+      }
+      saveSessionTimerRef.current = window.setTimeout(async () => {
+        const roundedRatio = Math.max(0, Math.min(1, Number(ratio.toFixed(4))));
+        const roundedScale = Number(sc.toFixed(3));
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await saveReadingSessionApi(paper.id, {
+              page,
+              scroll_ratio: roundedRatio,
+              scale: roundedScale,
+            });
+            onNetworkRecovered();
+            return;
+          } catch {
+            if (attempt === 2) {
+              // Silent after 3 retries per §9.6; check health for offline banner
+              try {
+                await fetch("/api/health");
+              } catch {
+                onNetworkError();
+              }
+            } else {
+              await new Promise((r) => setTimeout(r, 250));
+            }
+          }
+        }
+      }, 500);
+    },
+    [paper.id, onNetworkError, onNetworkRecovered]
+  );
+
+  // Keepalive flush on page unload (§9.2)
+  useEffect(() => {
+    const onPageHide = () => {
+      if (!hasUserInteractedOrRestoredRef.current || fileMissing) return;
+      const st = useAppStore.getState();
+      void saveReadingSessionApi(
+        paper.id,
+        {
+          page: st.currentPage,
+          scroll_ratio: Number(st.scrollRatio.toFixed(4)),
+          scale: Number(effectiveScale.toFixed(3)),
+        },
+        true
+      ).catch(() => undefined);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [paper.id, effectiveScale, fileMissing]);
+
+  const jumpToPosition = useCallback(
+    (
+      page: number,
+      ratio = 0,
+      overrideScale?: number,
+      overrideMode?: "numeric" | "fit"
+    ) => {
+      const clampedPage = Math.max(1, Math.min(paper.page_count, page));
+      const clampedRatio = Math.max(0, Math.min(1, ratio));
+      let nextEffective = effectiveScale;
+
+      if (overrideMode === "fit") {
+        setScaleState(scale, "fit");
+        const usable = Math.max(240, containerWidth - 36);
+        nextEffective = Math.max(0.4, Math.min(3.5, Number((usable / pageDims.width).toFixed(3))));
+        pendingScrollTargetRef.current = { page: clampedPage, ratio: clampedRatio };
+      } else if (overrideScale !== undefined) {
+        setScaleState(overrideScale, "numeric");
+        nextEffective = overrideScale;
+        pendingScrollTargetRef.current = { page: clampedPage, ratio: clampedRatio };
+      }
+
+      userNavigatedRef.current = true;
+      jumpLandingPageRef.current = clampedPage;
+      if (!pdfDoc) {
+        pendingScrollTargetRef.current = { page: clampedPage, ratio: clampedRatio };
+        setViewportPosition(clampedPage, clampedRatio);
+        return;
+      }
+
+      const el = scrollContainerRef.current;
+      if (el) {
+        programmaticLockUntilRef.current = Date.now() + 450;
+        el.scrollTop = computeScrollTopFor(clampedPage, clampedRatio, nextEffective);
+      }
+      setViewportPosition(clampedPage, clampedRatio);
+      scheduleReadingSessionSave(clampedPage, clampedRatio, nextEffective);
+    },
+    [
+      pdfDoc,
+      paper.page_count,
+      effectiveScale,
+      scale,
+      containerWidth,
+      pageDims.width,
+      computeScrollTopFor,
+      setScaleState,
+      setViewportPosition,
+      scheduleReadingSessionSave,
+    ]
+  );
+
+  const applyZoom = useCallback(
+    (target: number | "fit") => {
+      const el = scrollContainerRef.current;
+      // Preserve viewport center position across zoom (§9.2, T-12)
+      let centerPage = currentPage;
+      let centerRatio = scrollRatio;
+      if (el && pageStridePx > 0) {
+        const centerOffset = Math.max(0, el.scrollTop + el.clientHeight * 0.5 - 16);
+        const pIdx = Math.min(
+          paper.page_count - 1,
+          Math.max(0, Math.floor(centerOffset / pageStridePx))
+        );
+        centerPage = pIdx + 1;
+        const withinPage = centerOffset - pIdx * pageStridePx;
+        centerRatio = Math.max(0, Math.min(1, withinPage / Math.max(1, pageHeightPx)));
+      }
+
+      let nextEff = effectiveScale;
+      if (target === "fit") {
+        const usable = Math.max(240, containerWidth - 36);
+        nextEff = Math.max(0.4, Math.min(3.5, Number((usable / pageDims.width).toFixed(3))));
+        setScaleState(nextEff, "fit");
+      } else {
+        const clamped = Math.max(0.5, Math.min(3.0, Number(target.toFixed(2))));
+        nextEff = clamped;
+        setScaleState(clamped, "numeric");
+      }
+
+      // Compute top ratio so viewport center lands back at (centerPage, centerRatio)
+      if (el) {
+        const newPageH = Math.round(pageDims.height * nextEff);
+        const newStride = newPageH + PAGE_GAP;
+        const newCenterOffset = 16 + (centerPage - 1) * newStride + centerRatio * newPageH;
+        const desiredScrollTop = Math.max(0, newCenterOffset - el.clientHeight * 0.5);
+        const topOffset = Math.max(0, desiredScrollTop - 16);
+        const topPageIdx = Math.min(
+          paper.page_count - 1,
+          Math.max(0, Math.floor(topOffset / newStride))
+        );
+        const topPage = topPageIdx + 1;
+        const topRatio = Math.max(
+          0,
+          Math.min(1, (topOffset - topPageIdx * newStride) / Math.max(1, newPageH))
+        );
+        pendingScrollTargetRef.current = { page: topPage, ratio: topRatio };
+        scheduleReadingSessionSave(topPage, topRatio, nextEff);
+      }
+    },
+    [
+      currentPage,
+      scrollRatio,
+      pageStridePx,
+      pageHeightPx,
+      paper.page_count,
+      effectiveScale,
+      containerWidth,
+      pageDims.width,
+      pageDims.height,
+      setScaleState,
+      scheduleReadingSessionSave,
+    ]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      jumpToPosition,
+      applyZoom,
+      getEffectiveScale: () => effectiveScale,
+    }),
+    [jumpToPosition, applyZoom, effectiveScale]
+  );
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el || pageStridePx <= 0) return;
+
+    const topRel = Math.max(0, el.scrollTop - 16);
+    const pageIdx = Math.min(
+      paper.page_count - 1,
+      Math.max(0, Math.floor((topRel + 24) / pageStridePx))
+    );
+    const page = pageIdx + 1;
+    const within = Math.max(0, topRel - pageIdx * pageStridePx);
+    const ratio = Math.max(0, Math.min(1, within / Math.max(1, pageHeightPx)));
+
+    const isProgrammatic = Date.now() < programmaticLockUntilRef.current;
+    if (!isProgrammatic) {
+      // Clear returnPosition if user manually scrolls more than 1 full page away from jump landing (§9.10)
+      if (returnPosition && jumpLandingPageRef.current !== null) {
+        if (Math.abs(page - jumpLandingPageRef.current) > 1) {
+          jumpLandingPageRef.current = null;
+          clearReturnPosition();
+        }
+      }
+      setViewportPosition(page, ratio);
+      scheduleReadingSessionSave(page, ratio, effectiveScale);
+    }
+  }, [
+    pageStridePx,
+    pageHeightPx,
+    paper.page_count,
+    effectiveScale,
+    returnPosition,
+    setViewportPosition,
+    scheduleReadingSessionSave,
+    clearReturnPosition,
+  ]);
+
+  // Group paragraphs by page for O(1) lookup
+  const paragraphsByPage = useMemo(() => {
+    const map = new Map<number, ParagraphItem[]>();
+    for (const p of paragraphs) {
+      const list = map.get(p.page);
+      if (list) list.push(p);
+      else map.set(p.page, [p]);
+    }
+    return map;
+  }, [paragraphs]);
+
+  const resolveAndOpenToolbar = useCallback(
+    async (
+      page: number,
+      text: string,
+      prefix: string,
+      suffix: string,
+      rect: { top: number; left: number; bottom: number } | null
+    ) => {
+      setSelection({
+        text,
+        page,
+        rect,
+        resolving: true,
+        anchor: null,
+        error: null,
+      });
+      try {
+        const anchor: AnchorObject = await resolveAnchorApi(paper.id, {
+          page,
+          text,
+          prefix,
+          suffix,
+        });
+        setSelection({
+          text,
+          page: anchor.page,
+          rect,
+          resolving: false,
+          anchor,
+          error: null,
+        });
+      } catch {
+        setSelection({
+          text,
+          page,
+          rect,
+          resolving: false,
+          anchor: null,
+          error: "无法定位所选文本，请重新选择",
+        });
+      }
+    },
+    [paper.id, setSelection]
+  );
+
+  const handleMouseUp = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      return;
+    }
+    const rawText = sel.toString().trim();
+    if (!rawText) return;
+
+    const anchorNode = sel.anchorNode;
+    const elem =
+      anchorNode instanceof HTMLElement ? anchorNode : anchorNode?.parentElement ?? null;
+    const pageRegion = elem?.closest<HTMLElement>("[data-page]");
+    if (!pageRegion) return;
+
+    const pageNum = Number.parseInt(pageRegion.dataset.page || "1", 10) || currentPage;
+    const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    const bRect = range ? range.getBoundingClientRect() : null;
+    const rect = bRect
+      ? { top: bRect.top, left: bRect.left, bottom: bRect.bottom }
+      : null;
+
+    // Extract surrounding 32 chars from page textLayer
+    let prefix = "";
+    let suffix = "";
+    const fullPageText = pageRegion.querySelector(".textLayer")?.textContent ?? "";
+    const idx = fullPageText.indexOf(rawText);
+    if (idx !== -1) {
+      prefix = fullPageText.slice(Math.max(0, idx - 32), idx);
+      suffix = fullPageText.slice(idx + rawText.length, idx + rawText.length + 32);
+    }
+
+    // New selection clears old pinned selection mark (§9.2)
+    setPinnedSelection(null);
+    void resolveAndOpenToolbar(pageNum, rawText, prefix, suffix, rect);
+  }, [currentPage, resolveAndOpenToolbar, setPinnedSelection]);
+
+  const handleActivatePara = useCallback(
+    (para: ParagraphItem) => {
+      const paraEl = scrollContainerRef.current?.querySelector<HTMLElement>(
+        `[data-paragraph-id="${para.id}"]`
+      );
+      const r = paraEl?.getBoundingClientRect();
+      const rect = r ? { top: r.top, left: r.left, bottom: r.bottom } : { top: 140, left: 320, bottom: 180 };
+      setPinnedSelection(null);
+      void resolveAndOpenToolbar(para.page, para.text, "", "", rect).then(() => {
+        window.setTimeout(() => {
+          const firstToolbarBtn = document.querySelector<HTMLButtonElement>(
+            '[data-testid="pb-selection-toolbar"] button'
+          );
+          firstToolbarBtn?.focus();
+        }, 40);
+      });
+    },
+    [resolveAndOpenToolbar, setPinnedSelection]
+  );
+
+  // J / K single-key paragraph navigation inside focused reader (§9.5, T-45)
+  const handleReaderKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "Escape") {
+        setSelection(null);
+        setPinnedSelection(null);
+        if (returnPosition) clearReturnPosition();
+        return;
+      }
+      if (!singleKeyEnabled) return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt && ["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "j" || e.key === "J" || e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        if (!paragraphs.length) return;
+        const delta = e.key === "j" || e.key === "J" ? 1 : -1;
+        const curIdx = focusedParaId
+          ? paragraphs.findIndex((p) => p.id === focusedParaId)
+          : paragraphs.findIndex((p) => p.page >= currentPage) - (delta > 0 ? 1 : 0);
+        const nextIdx = Math.max(0, Math.min(paragraphs.length - 1, curIdx + delta));
+        const nextPara = paragraphs[nextIdx];
+        if (!nextPara) return;
+
+        setFocusedParaId(nextPara.id);
+        const minY = nextPara.bboxes.length ? Math.min(...nextPara.bboxes.map((b) => b[1])) : 0;
+        const ratio = Math.max(0, Math.min(0.9, (minY - 40) / pageDims.height));
+        jumpToPosition(nextPara.page, ratio);
+
+        window.setTimeout(() => {
+          const domEl = scrollContainerRef.current?.querySelector<HTMLElement>(
+            `[data-paragraph-id="${nextPara.id}"]`
+          );
+          domEl?.focus({ preventScroll: true });
+        }, 60);
+      }
+    },
+    [
+      singleKeyEnabled,
+      paragraphs,
+      focusedParaId,
+      currentPage,
+      pageDims.height,
+      returnPosition,
+      jumpToPosition,
+      setSelection,
+      setPinnedSelection,
+      clearReturnPosition,
+    ]
+  );
+
+  if (fileMissing) {
+    return (
+      <div
+        id="pb-reader-main"
+        tabIndex={-1}
+        data-testid="pb-file-missing-banner"
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: "32px",
+          textAlign: "center",
+          gap: "14px",
+        }}
+      >
+        <p style={{ fontSize: "1.05rem", fontWeight: 600, margin: 0 }}>
+          原始 PDF 文件已丢失，重新导入同一文件即可恢复
+        </p>
+        <p style={{ color: "var(--pb-text-muted)", margin: 0 }}>
+          您已保存的笔记、问答记录与 Markdown 导出功能仍可正常使用。
+        </p>
+        <button
+          type="button"
+          onClick={onOpenImport}
+          style={{
+            minHeight: "36px",
+            padding: "8px 18px",
+            borderRadius: "6px",
+            border: "none",
+            background: "var(--pb-accent)",
+            color: "var(--pb-accent-contrast)",
+            fontWeight: 600,
+            cursor: "pointer",
+          }}
+        >
+          重新导入 PDF 文件
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      id="pb-reader-scroll"
+      ref={scrollContainerRef}
+      tabIndex={0}
+      role="region"
+      aria-label="PDF 论文阅读区"
+      data-testid="pb-reader-scroll"
+      onScroll={handleScroll}
+      onMouseUp={handleMouseUp}
+      onClick={(e) => {
+        // Clicking empty margin outside a page clears persistent selection mark (§9.2)
+        if (e.target === scrollContainerRef.current) {
+          setSelection(null);
+          setPinnedSelection(null);
+        }
+      }}
+      onKeyDown={handleReaderKeyDown}
+      style={{
+        flex: 1,
+        minHeight: 0,
+        overflow: "auto",
+        padding: "16px 12px 48px",
+        background: "var(--pb-bg)",
+        position: "relative",
+      }}
+    >
+      {!pdfDoc ? (
+        <div style={{ padding: "40px", textAlign: "center", color: "var(--pb-text-muted)" }}>
+          正在加载 PDF 页面…
+        </div>
+      ) : (
+        Array.from({ length: paper.page_count }, (_, idx) => {
+          const pageNum = idx + 1;
+          const isNear = Math.abs(pageNum - currentPage) <= 1;
+          const forceFail =
+            forcedFailPage === pageNum && !recoveredFailPages.has(pageNum);
+          const pinnedOnPage =
+            pinnedSelection && pinnedSelection.anchor.page === pageNum
+              ? pinnedSelection.bboxes
+              : [];
+
+          return (
+            <PdfPageSlot
+              key={pageNum}
+              pdfDoc={pdfDoc}
+              pageNumber={pageNum}
+              scale={effectiveScale}
+              baseWidth={pageDims.width}
+              baseHeight={pageDims.height}
+              isNearViewport={isNear}
+              forceFailRender={forceFail}
+              onRetryRender={(pNum) => {
+                setRecoveredFailPages((prev) => new Set(prev).add(pNum));
+              }}
+              pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
+              focusedParaId={focusedParaId}
+              onFocusPara={setFocusedParaId}
+              onActivatePara={handleActivatePara}
+              activeHighlight={activeHighlight}
+              pinnedBboxes={pinnedOnPage}
+            />
+          );
+        })
+      )}
+    </div>
+  );
+});
+
+export { fetchAllParagraphs };

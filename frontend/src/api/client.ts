@@ -46,6 +46,41 @@ export interface ReadingSession {
   updated_at: string;
 }
 
+export interface ParagraphItem {
+  id: string;
+  ord: number;
+  page: number;
+  chapter_id: string;
+  kind: "body" | "heading" | "caption" | "formula" | "reference" | "other";
+  has_formula: boolean;
+  text: string;
+  bboxes: number[][];
+}
+
+export interface AnchorObject {
+  paragraph_id: string;
+  paragraph_ids: string[];
+  page: number;
+  char_start: number;
+  char_end: number;
+  text_hash: string;
+  prefix: string;
+  suffix: string;
+  quote: string;
+  has_formula?: boolean;
+}
+
+export interface SearchHit {
+  paragraph_id: string;
+  page: number;
+  chapter_id: string;
+  chapter_title: string;
+  snippet: string;
+  highlights: number[][];
+  text_highlights: number[][];
+  bboxes: number[][];
+}
+
 export interface JobObject {
   id: string;
   paper_id: string | null;
@@ -102,4 +137,50 @@ export async function getJob(jobId: string): Promise<JobObject> {
 
 export async function cancelJob(jobId: string): Promise<JobObject> {
   return apiFetch<JobObject>(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+}
+
+export async function fetchAllParagraphs(paperId: string): Promise<ParagraphItem[]> {
+  const res = await apiFetch<{ paragraphs: ParagraphItem[] }>(`/api/papers/${paperId}/paragraphs`);
+  return res.paragraphs;
+}
+
+export async function resolveAnchorApi(
+  paperId: string,
+  payload: { page: number; text: string; prefix?: string; suffix?: string }
+): Promise<AnchorObject> {
+  const res = await apiFetch<{ anchor: AnchorObject }>(`/api/papers/${paperId}/anchors/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.anchor;
+}
+
+export async function saveReadingSessionApi(
+  paperId: string,
+  payload: { page: number; scroll_ratio: number; scale: number },
+  keepalive = false
+): Promise<void> {
+  await apiFetch<void>(`/api/papers/${paperId}/reading-session`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    keepalive,
+  });
+}
+
+export async function searchPaperApi(
+  paperId: string,
+  q: string,
+  limit = 50
+): Promise<{ hits: SearchHit[]; total: number }> {
+  const params = new URLSearchParams({ q, limit: String(limit) });
+  return apiFetch<{ hits: SearchHit[]; total: number }>(`/api/papers/${paperId}/search?${params.toString()}`);
+}
+
+export async function openPaperApi(paperId: string): Promise<PaperSummary> {
+  const res = await apiFetch<{ paper: PaperSummary }>(`/api/papers/${paperId}/open`, {
+    method: "POST",
+  });
+  return res.paper;
 }

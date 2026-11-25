@@ -286,7 +286,7 @@ BRIDGENET_PAGES: list[dict[str, Any]] = [
             (
                 "formula",
                 10.5,
-                "a + b * S(g * d) = V(l * p / s) >= q +- e ~= w != d + D * W",
+                "h(x) = ((u + v) ^ 2 - (w + z) ^ 2) >= ((a + b) - (c + d)) ~= |x - y| + |p - q| = 0",
             ),
         ],
         "right": [
@@ -513,8 +513,6 @@ def _build_bridgenet_doc(include_outline: bool) -> fitz.Document:
         for kind, fsize, text in spec["left"]:
             if kind == "heading":
                 fname = "hebo"
-            elif kind == "formula":
-                fname = "symb"
             elif kind == "caption":
                 fname = "heit"
             else:

@@ -1,10 +1,10 @@
 :root {
   color-scheme: light dark;
-  --pb-bg: #f6f7f9;
+  --pb-bg: #f4f6f9;
   --pb-surface: #ffffff;
-  --pb-surface-subtle: #eef1f5;
-  --pb-text: #141923;
-  --pb-text-muted: #4a5568;
+  --pb-surface-subtle: #e9eef5;
+  --pb-text: #111827;
+  --pb-text-muted: #475569;
   --pb-border: #64748b;
   --pb-border-light: #cbd5e1;
   --pb-accent: #1d4ed8;
@@ -13,13 +13,13 @@
   --pb-focus: #0f4cd6;
   --pb-danger: #b91c1c;
   --pb-danger-bg: #fef2f2;
-  --pb-warn: #92400e;
-  --pb-warn-bg: #fffbeb;
+  --pb-warn: #854d0e;
+  --pb-warn-bg: #fefce8;
   --pb-success: #166534;
   --pb-success-bg: #f0fdf4;
   --pb-ai-bg: #eff6ff;
   --pb-quote-border: #334155;
-  --pb-topbar-h: 52px;
+  --pb-topbar-h: 54px;
   --pb-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --pb-font-serif: Georgia, "Times New Roman", "Songti SC", serif;
 }
@@ -27,7 +27,7 @@
 [data-theme="dark"] {
   --pb-bg: #0f172a;
   --pb-surface: #1e293b;
-  --pb-surface-subtle: #273549;
+  --pb-surface-subtle: #293548;
   --pb-text: #f8fafc;
   --pb-text-muted: #cbd5e1;
   --pb-border: #94a3b8;
@@ -38,8 +38,8 @@
   --pb-focus: #60a5fa;
   --pb-danger: #fca5a5;
   --pb-danger-bg: #450a0a;
-  --pb-warn: #fcd34d;
-  --pb-warn-bg: #451a03;
+  --pb-warn: #fde047;
+  --pb-warn-bg: #422006;
   --pb-success: #86efac;
   --pb-success-bg: #052e16;
   --pb-ai-bg: #172554;
@@ -50,7 +50,7 @@
   :root:not([data-theme="light"]) {
     --pb-bg: #0f172a;
     --pb-surface: #1e293b;
-    --pb-surface-subtle: #273549;
+    --pb-surface-subtle: #293548;
     --pb-text: #f8fafc;
     --pb-text-muted: #cbd5e1;
     --pb-border: #94a3b8;
@@ -61,8 +61,8 @@
     --pb-focus: #60a5fa;
     --pb-danger: #fca5a5;
     --pb-danger-bg: #450a0a;
-    --pb-warn: #fcd34d;
-    --pb-warn-bg: #451a03;
+    --pb-warn: #fde047;
+    --pb-warn-bg: #422006;
     --pb-success: #86efac;
     --pb-success-bg: #052e16;
     --pb-ai-bg: #172554;
@@ -82,22 +82,37 @@ body,
   margin: 0;
   padding: 0;
   height: 100%;
+  width: 100%;
+  overflow-x: hidden;
   background: var(--pb-bg);
   color: var(--pb-text);
   font-family: var(--pb-font-sans);
   scroll-padding-top: calc(var(--pb-topbar-h) + 8px);
 }
 
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: 0.875rem;
+}
+
+button {
+  min-height: 28px;
+  min-width: 28px;
+}
+
 :focus-visible {
   outline: 2px solid var(--pb-focus) !important;
-  outline-offset: 2px;
+  outline-offset: 2px !important;
 }
 
 .pb-skip-link {
   position: fixed;
-  top: -100px;
+  top: -120px;
   left: 12px;
-  z-index: 2000;
+  z-index: 3000;
   padding: 8px 14px;
   background: var(--pb-accent);
   color: var(--pb-accent-contrast);
@@ -108,6 +123,80 @@ body,
 
 .pb-skip-link:focus {
   top: 8px;
+}
+
+.pb-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* PDF.js v4 local textLayer rules */
+.textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: rgba(29, 78, 216, 0.28);
+}
+
+.textLayer span.pb-span-highlight {
+  background: rgba(234, 179, 8, 0.42);
+  border-radius: 2px;
+}
+
+.pb-bbox-highlight {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.28);
+  border-bottom: 2px solid #ca8a04;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pb-selection-mark {
+  position: absolute;
+  background: rgba(37, 99, 235, 0.18);
+  border-bottom: 2px dashed var(--pb-accent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pb-para-focus-ring {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+  z-index: 3;
+}
+
+.pb-para-focus-ring:focus-visible {
+  outline: 2px solid var(--pb-focus) !important;
+  background: rgba(29, 78, 216, 0.08);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,179 @@
+import React, { useEffect, useRef } from "react";
+import { SelectionState } from "../store/appStore";
+
+interface SelectionToolbarProps {
+  selection: SelectionState;
+  onAction: (action: "explain" | "ask" | "translate" | "save") => void;
+  onClose: () => void;
+}
+
+export function SelectionToolbar({
+  selection,
+  onAction,
+  onClose,
+}: SelectionToolbarProps): React.ReactElement {
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const unresolved = !selection.resolving && (Boolean(selection.error) || !selection.anchor);
+  const hasFormula = Boolean(selection.anchor?.has_formula);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const handleArrowNav = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const buttons = Array.from(
+      toolbarRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []
+    );
+    if (!buttons.length) return;
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === "ArrowRight"
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+    buttons[nextIdx]?.focus();
+  };
+
+  // Position safely without covering focused element or going off-screen (§9.5)
+  const rect = selection.rect;
+  let top = 76;
+  let left = 24;
+  if (rect) {
+    const placeAbove = rect.top > 120;
+    top = placeAbove ? Math.max(62, rect.top - 56) : Math.min(window.innerHeight - 80, rect.bottom + 10);
+    left = Math.max(12, Math.min(window.innerWidth - 310, rect.left));
+  }
+
+  const btnStyle = (disabled: boolean): React.CSSProperties => ({
+    minHeight: "30px",
+    minWidth: "54px",
+    padding: "4px 10px",
+    borderRadius: "5px",
+    border: "1px solid var(--pb-border-light)",
+    background: disabled ? "var(--pb-surface-subtle)" : "var(--pb-surface)",
+    color: disabled ? "var(--pb-text-muted)" : "var(--pb-text)",
+    cursor: disabled ? "not-allowed" : "pointer",
+    fontWeight: 500,
+  });
+
+  return (
+    <div
+      ref={toolbarRef}
+      role="toolbar"
+      aria-label="选区操作工具条"
+      data-testid="pb-selection-toolbar"
+      onKeyDown={handleArrowNav}
+      style={{
+        position: "fixed",
+        top: `${top}px`,
+        left: `${left}px`,
+        zIndex: 900,
+        background: "var(--pb-surface)",
+        border: "1px solid var(--pb-border)",
+        borderRadius: "8px",
+        boxShadow: "0 6px 20px rgba(0, 0, 0, 0.16)",
+        padding: "6px 8px",
+        maxWidth: "min(360px, calc(100vw - 24px))",
+      }}
+    >
+      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+        <button
+          type="button"
+          aria-disabled={unresolved || selection.resolving}
+          onClick={() => {
+            if (!unresolved && !selection.resolving) onAction("explain");
+          }}
+          style={btnStyle(unresolved || selection.resolving)}
+        >
+          解释
+        </button>
+        <button
+          type="button"
+          aria-disabled={unresolved || selection.resolving}
+          onClick={() => {
+            if (!unresolved && !selection.resolving) onAction("ask");
+          }}
+          style={btnStyle(unresolved || selection.resolving)}
+        >
+          提问
+        </button>
+        <button
+          type="button"
+          aria-disabled={unresolved || selection.resolving}
+          onClick={() => {
+            if (!unresolved && !selection.resolving) onAction("translate");
+          }}
+          style={btnStyle(unresolved || selection.resolving)}
+        >
+          翻译
+        </button>
+        <button
+          type="button"
+          aria-disabled={unresolved || selection.resolving}
+          onClick={() => {
+            if (!unresolved && !selection.resolving) onAction("save");
+          }}
+          style={btnStyle(unresolved || selection.resolving)}
+        >
+          保存
+        </button>
+        <button
+          type="button"
+          aria-label="关闭选区工具条"
+          onClick={onClose}
+          style={{
+            minHeight: "30px",
+            minWidth: "30px",
+            padding: "4px 8px",
+            borderRadius: "5px",
+            border: "1px solid transparent",
+            background: "transparent",
+            color: "var(--pb-text-muted)",
+            cursor: "pointer",
+          }}
+        >
+          ×
+        </button>
+      </div>
+
+      {hasFormula && (
+        <div
+          data-testid="pb-formula-warning"
+          style={{
+            marginTop: "6px",
+            fontSize: "0.78rem",
+            padding: "3px 6px",
+            borderRadius: "4px",
+            background: "var(--pb-warn-bg)",
+            color: "var(--pb-warn)",
+          }}
+        >
+          包含公式，AI 结果可能不准确
+        </div>
+      )}
+
+      {unresolved && (
+        <div
+          role="alert"
+          data-testid="pb-selection-unresolved"
+          style={{
+            marginTop: "6px",
+            fontSize: "0.78rem",
+            color: "var(--pb-danger)",
+          }}
+        >
+          {selection.error ?? "无法定位所选文本，请重新选择"}
+        </div>
+      )}
+    </div>
+  );
+}

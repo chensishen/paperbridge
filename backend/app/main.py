@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,6 +26,7 @@ from app.deletion.service import DeletionService
 from app.errors import register_error_handlers
 from app.jobs.manager import JobContext, JobManager
 
+mimetypes.add_type("text/javascript", ".mjs")
 logger = logging.getLogger("paperbridge")
 
 ALLOWED_ORIGINS = [

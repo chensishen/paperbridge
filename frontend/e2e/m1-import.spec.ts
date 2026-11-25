@@ -24,5 +24,5 @@ test("T-09 E2E: importing invalid PDF displays Chinese reason and still allows v
   // 2. Immediately upload valid paper_outline.pdf -> succeeds and displays paper title & chapters
   await fileInput.setInputFiles(path.join(fixturesDir, "paper_outline.pdf"));
   await expect(page.getByTestId("pb-current-paper-title")).toContainText("BridgeNet");
-  await expect(page.getByText("2.1 Encoder（p.5）")).toBeVisible();
+  await expect(page.getByRole("button", { name: /2\.1 Encoder/ })).toBeVisible();
 });
