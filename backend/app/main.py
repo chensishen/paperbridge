@@ -19,13 +19,17 @@ from app.api.jobs import router as jobs_router
 from app.api.notes import router as notes_router
 from app.api.papers import router as papers_router
 from app.api.papers import run_import_job
+from app.api.qa import router as qa_router
+from app.api.scopes import router as scopes_router
 from app.api.search import router as search_router
+from app.api.settings import router as settings_router
 from app.clock import now
 from app.config import Settings, load_settings
 from app.db import Database, check_fts5_support
 from app.deletion.service import DeletionService
 from app.errors import register_error_handlers
 from app.jobs.manager import JobContext, JobManager
+from app.qa.pipeline import run_qa_job, run_selection_translate_job
 
 mimetypes.add_type("text/javascript", ".mjs")
 logger = logging.getLogger("paperbridge")
@@ -76,7 +80,20 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def _handle_import(ctx: JobContext) -> dict[str, object]:
         return await run_import_job(ctx, db, settings)
 
+    async def _handle_qa(ctx: JobContext) -> dict[str, object]:
+        return await run_qa_job(ctx, db, settings)
+
+    async def _handle_translate(ctx: JobContext) -> dict[str, object]:
+        if ctx.payload.get("mode") == "selection":
+            return await run_selection_translate_job(ctx, db, settings)
+        from app.qa.translator import run_batch_translate_job
+
+        return await run_batch_translate_job(ctx, db, settings)
+
     job_manager.register_handler("import", _handle_import)
+    job_manager.register_handler("ask", _handle_qa)
+    job_manager.register_handler("explain", _handle_qa)
+    job_manager.register_handler("translate", _handle_translate)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -115,6 +132,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(search_router)
     app.include_router(jobs_router)
     app.include_router(notes_router)
+    app.include_router(scopes_router)
+    app.include_router(qa_router)
+    app.include_router(settings_router)
     app.include_router(deletions_router)
 
     if settings.test_hooks:

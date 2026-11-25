@@ -123,6 +123,73 @@ export interface NoteItem {
   updated_at: string;
 }
 
+export interface ProviderSettings {
+  name: string;
+  api_format: string;
+  is_cloud: boolean;
+  model: string | null;
+  configured: boolean;
+  consent: "session" | "always" | null;
+  confirm_chars: number;
+}
+
+export interface ScopeSlotInfo {
+  available: boolean;
+  reason: string | null;
+  paragraph_count: number;
+  char_count: number;
+  label: string | null;
+}
+
+export interface ScopesResponse {
+  selection: ScopeSlotInfo;
+  chapter: ScopeSlotInfo;
+  paper: ScopeSlotInfo;
+  provider: { ready: boolean; reason: string | null };
+}
+
+export interface EvidenceItem {
+  id: string;
+  paragraph_id: string;
+  page: number;
+  quote: string;
+  start_offset: number;
+  end_offset: number;
+  ord: number;
+  bboxes: number[][];
+}
+
+export interface AnswerItem {
+  id: string;
+  paper_id: string;
+  kind: "ask" | "explain";
+  question: string;
+  scope_type: "selection" | "chapter" | "paper";
+  scope_label: string;
+  scope_paragraph_ids: string[];
+  explain_level: "intro" | "academic" | null;
+  answer_language: "zh" | "en";
+  answer_text: string;
+  support_status: "supported" | "partial" | "unsupported";
+  dropped_evidence: number;
+  provider: string;
+  model: string | null;
+  demo: boolean;
+  job_id: string | null;
+  created_at: string;
+  evidence: EvidenceItem[];
+}
+
+export interface SelectionTranslationItem {
+  id: string;
+  text: string;
+  demo: boolean;
+  provider: string;
+  scope_label: string;
+  page: number;
+  anchor: AnchorObject;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (resp.status === 204) {
@@ -269,4 +336,90 @@ export async function exportNotesMarkdownApi(
   const encodedName = resp.headers.get("X-PB-Export-Filename");
   const filename = encodedName ? decodeURIComponent(encodedName) : "paper-notes.md";
   return { text, bytes, filename };
+}
+
+export async function getProviderSettingsApi(): Promise<ProviderSettings> {
+  return apiFetch<ProviderSettings>("/api/settings/provider");
+}
+
+export async function grantConsentApi(provider: string, mode: "session" | "always"): Promise<void> {
+  await apiFetch<void>("/api/settings/consent", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, mode }),
+  });
+}
+
+export async function revokeConsentApi(provider: string): Promise<void> {
+  await apiFetch<void>(`/api/settings/consent/${encodeURIComponent(provider)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getScopesApi(
+  paperId: string,
+  params: { chapterId?: string | null; selection: "none" | "unresolved" | "ok"; paragraphIds?: string[] }
+): Promise<ScopesResponse> {
+  const sp = new URLSearchParams({ selection: params.selection });
+  if (params.chapterId) sp.set("chapter_id", params.chapterId);
+  if (params.selection === "ok" && params.paragraphIds?.length) {
+    sp.set("paragraph_ids", params.paragraphIds.join(","));
+  }
+  return apiFetch<ScopesResponse>(`/api/papers/${paperId}/scopes?${sp.toString()}`);
+}
+
+export async function askQuestionApi(
+  paperId: string,
+  payload: {
+    question: string;
+    scope_type: "selection" | "chapter" | "paper";
+    anchor?: AnchorObject | null;
+    chapter_id?: string | null;
+    answer_language: "zh" | "en";
+  }
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function explainSelectionApi(
+  paperId: string,
+  payload: {
+    anchor: AnchorObject;
+    level: "intro" | "academic";
+    answer_language: "zh" | "en";
+  }
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/explain`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function translateSelectionApi(
+  paperId: string,
+  anchor: AnchorObject
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ anchor }),
+  });
+}
+
+export async function listAnswersApi(paperId: string): Promise<AnswerItem[]> {
+  const res = await apiFetch<{ answers: AnswerItem[] }>(`/api/papers/${paperId}/answers`);
+  return res.answers;
+}
+
+export async function retryJobApi(jobId: string, force = false): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(`/api/jobs/${jobId}/retry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force }),
+  });
 }

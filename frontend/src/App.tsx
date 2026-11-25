@@ -1,23 +1,48 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AnchorObject,
+  AnswerItem,
   apiFetch,
+  askQuestionApi,
+  cancelJob,
   ChapterItem,
   createNoteApi,
+  EvidenceItem,
+  explainSelectionApi,
   fetchAllParagraphs,
+  getJob,
+  getProviderSettingsApi,
+  getScopesApi,
+  grantConsentApi,
+  listAnswersApi,
   listNotesApi,
   NoteItem,
   openPaperApi,
   PaperSummary,
   ParagraphItem,
+  ProviderSettings,
   ReadingSession,
+  retryJobApi,
+  ScopesResponse,
   SearchHit,
   searchPaperApi,
+  SelectionTranslationItem,
+  translateSelectionApi,
 } from "./api/client";
+import { AnswerPanel } from "./components/AnswerPanel";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ConsentDialog } from "./components/ConsentDialog";
 import { ExportPreview } from "./components/ExportPreview";
 import { ImportDialog } from "./components/ImportDialog";
+import { JobStatus, TrackedJob } from "./components/JobStatus";
 import { NotesController, NotesPanel } from "./components/NotesPanel";
 import { Reader, ReaderHandle } from "./components/Reader";
+import {
+  AnswerLanguage,
+  ExplainLevel,
+  ScopeSelector,
+  ScopeType,
+} from "./components/ScopeSelector";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { Sidebar } from "./components/Sidebar";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
@@ -28,35 +53,77 @@ interface CurrentPaperResponse {
   reading_session?: ReadingSession;
 }
 
+const AI_PREFS_KEY = "pb:ai-prefs";
+
+function readInitialAiPrefs(): { level: ExplainLevel; language: AnswerLanguage } {
+  try {
+    const raw = localStorage.getItem(AI_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { level?: string; language?: string };
+      return {
+        level: parsed.level === "academic" ? "academic" : "intro",
+        language: parsed.language === "en" ? "en" : "zh",
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { level: "intro", language: "zh" };
+}
+
+function saveAiPrefs(level: ExplainLevel, language: AnswerLanguage): void {
+  try {
+    localStorage.setItem(AI_PREFS_KEY, JSON.stringify({ level, language }));
+  } catch {
+    // ignore
+  }
+}
+
 export function App(): React.ReactElement {
   const readerRef = useRef<ReaderHandle | null>(null);
   const pageInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const askInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const notesControllerRef = useRef<NotesController | null>(null);
+  const pollFailCountsRef = useRef<Record<string, number>>({});
+
+  const initPrefs = useMemo(() => readInitialAiPrefs(), []);
+  const [explainLevel, setExplainLevel] = useState<ExplainLevel>(initPrefs.level);
+  const [answerLanguage, setAnswerLanguage] = useState<AnswerLanguage>(initPrefs.language);
+  const [selectedScope, setSelectedScope] = useState<ScopeType>("chapter");
 
   const [currentPaper, setCurrentPaper] = useState<PaperSummary | null>(null);
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
   const [initialSession, setInitialSession] = useState<ReadingSession | null>(null);
   const [paragraphs, setParagraphs] = useState<ParagraphItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [answers, setAnswers] = useState<AnswerItem[]>([]);
+  const [selectionTranslations, setSelectionTranslations] = useState<SelectionTranslationItem[]>(
+    []
+  );
+  const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>([]);
+  const [assistantUnseen, setAssistantUnseen] = useState<"none" | "new" | "failed">("none");
+
   const [papersList, setPapersList] = useState<PaperSummary[]>([]);
+  const [providerSettings, setProviderSettings] = useState<ProviderSettings | null>(null);
+  const [scopes, setScopes] = useState<ScopesResponse | null>(null);
 
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportPreview, setShowExportPreview] = useState(false);
   const [showPapersMenu, setShowPapersMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [pendingGuardedAction, setPendingGuardedAction] = useState<(() => void) | null>(null);
+  const [pendingConsentReq, setPendingConsentReq] = useState<{
+    scopeLabel: string;
+    paragraphCount: number;
+    charCount: number;
+    onAuthorized: () => Promise<void>;
+    onDenied: () => Promise<void>;
+  } | null>(null);
+
   const [pageInput, setPageInput] = useState("1");
   const [askDraft, setAskDraft] = useState("");
-  const notesControllerRef = useRef<NotesController | null>(null);
-
-  const runWithDraftGuard = useCallback((action: () => void) => {
-    if (notesControllerRef.current?.hasUnsavedDraft()) {
-      setPendingGuardedAction(() => action);
-    } else {
-      action();
-    }
-  }, []);
+  const [activeAnchorForAsk, setActiveAnchorForAsk] = useState<AnchorObject | null>(null);
 
   const {
     breakpoint,
@@ -72,6 +139,7 @@ export function App(): React.ReactElement {
     scaleMode,
     returnPosition,
     selection,
+    pinnedSelection,
     searchQuery,
     setBreakpoint,
     toggleLeftCollapsed,
@@ -96,14 +164,37 @@ export function App(): React.ReactElement {
     resetForNewPaper,
   } = useAppStore();
 
-  // Keep page input synchronized with currentPage unless user is actively typing in it
+  const runWithDraftGuard = useCallback((action: () => void) => {
+    if (notesControllerRef.current?.hasUnsavedDraft()) {
+      setPendingGuardedAction(() => action);
+    } else {
+      action();
+    }
+  }, []);
+
+  // Clear collapsed assistant badge when user opens assistant
+  useEffect(() => {
+    if (!rightCollapsed) {
+      setAssistantUnseen("none");
+    }
+  }, [rightCollapsed]);
+
+  // Persist AI prefs (pb:ai-prefs, §9.7, T-60)
+  const handleChangeExplainLevel = (lvl: ExplainLevel) => {
+    setExplainLevel(lvl);
+    saveAiPrefs(lvl, answerLanguage);
+  };
+  const handleChangeAnswerLanguage = (lang: AnswerLanguage) => {
+    setAnswerLanguage(lang);
+    saveAiPrefs(explainLevel, lang);
+  };
+
   useEffect(() => {
     if (document.activeElement !== pageInputRef.current) {
       setPageInput(String(currentPage));
     }
   }, [currentPage]);
 
-  // Responsive breakpoint listener (§9.6, T-50)
   useEffect(() => {
     let prev = computeBreakpoint(window.innerWidth);
     setBreakpoint(prev);
@@ -118,21 +209,35 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener("resize", onResize);
   }, [setBreakpoint]);
 
+  const refreshProviderSettings = useCallback(async () => {
+    try {
+      const ps = await getProviderSettingsApi();
+      setProviderSettings(ps);
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
   const loadPaperData = useCallback(
     async (preserveView = false) => {
       try {
-        const [cur, listResp] = await Promise.all([
+        const [cur, listResp, ps] = await Promise.all([
           apiFetch<CurrentPaperResponse>("/api/papers/current"),
           apiFetch<{ papers: PaperSummary[] }>("/api/papers"),
+          getProviderSettingsApi().catch(() => null),
         ]);
         setBackendOffline(false);
         setPapersList(listResp.papers);
+        if (ps) setProviderSettings(ps);
 
         if (!cur.paper) {
           setCurrentPaper(null);
           setChapters([]);
           setParagraphs([]);
           setNotes([]);
+          setAnswers([]);
+          setSelectionTranslations([]);
+          setTrackedJobs([]);
           setInitialSession(null);
           return;
         }
@@ -144,14 +249,19 @@ export function App(): React.ReactElement {
           setInitialSession(cur.reading_session ?? null);
           if (!isSamePaper) {
             resetForNewPaper();
+            setSelectionTranslations([]);
+            setTrackedJobs([]);
+            setActiveAnchorForAsk(null);
           }
         }
-        const [paras, noteItems] = await Promise.all([
+        const [paras, noteItems, answerItems] = await Promise.all([
           fetchAllParagraphs(cur.paper.id),
           listNotesApi(cur.paper.id),
+          listAnswersApi(cur.paper.id),
         ]);
         setParagraphs(paras);
         setNotes(noteItems);
+        setAnswers(answerItems);
       } catch (err) {
         if (err instanceof TypeError) {
           setBackendOffline(true);
@@ -166,7 +276,7 @@ export function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll /api/health every 5s while backendOffline is true (§9.6, T-56)
+  // Poll /api/health every 5s when backendOffline (§9.6, T-56)
   useEffect(() => {
     if (!backendOffline) return;
     const timer = window.setInterval(async () => {
@@ -183,11 +293,14 @@ export function App(): React.ReactElement {
     return () => window.clearInterval(timer);
   }, [backendOffline, setBackendOffline, announce]);
 
-  // Infer current active chapter from reading position or selection (§9.3)
+  // Determine effective selection anchor (live selection OR pinned selection)
+  const effectiveAnchor = selection?.anchor ?? pinnedSelection?.anchor ?? activeAnchorForAsk;
+
+  // Infer active chapter from selection or current reading page (§9.3)
   const activeChapter = useMemo(() => {
     if (!chapters.length) return null;
-    if (selection?.anchor) {
-      const selPara = paragraphs.find((p) => p.id === selection.anchor?.paragraph_id);
+    if (effectiveAnchor) {
+      const selPara = paragraphs.find((p) => p.id === effectiveAnchor.paragraph_id);
       if (selPara) {
         const found = chapters.find((c) => c.id === selPara.chapter_id);
         if (found) return found;
@@ -198,15 +311,299 @@ export function App(): React.ReactElement {
       const found = chapters.find((c) => c.id === pagePara.chapter_id);
       if (found) return found;
     }
-    // Fallback to deepest chapter covering currentPage
     const covering = chapters.filter(
       (c) => c.page_start <= currentPage && currentPage <= c.page_end
     );
-    if (covering.length > 0) {
-      return covering[covering.length - 1];
+    return covering.length > 0 ? covering[covering.length - 1] : chapters[0];
+  }, [chapters, paragraphs, currentPage, effectiveAnchor]);
+
+  // Refresh GET /api/papers/{id}/scopes debounced <= 150ms (spec <= 200ms, §9.7, T-58)
+  useEffect(() => {
+    if (!currentPaper) {
+      setScopes(null);
+      return;
     }
-    return chapters[0];
-  }, [chapters, paragraphs, currentPage, selection?.anchor]);
+    const selState: "none" | "unresolved" | "ok" =
+      selection && !selection.resolving && !selection.anchor
+        ? "unresolved"
+        : effectiveAnchor
+          ? "ok"
+          : "none";
+    const pids = effectiveAnchor?.paragraph_ids ?? (effectiveAnchor ? [effectiveAnchor.paragraph_id] : []);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await getScopesApi(currentPaper.id, {
+          chapterId: activeChapter?.id ?? null,
+          selection: selState,
+          paragraphIds: pids,
+        });
+        setScopes(res);
+        // Auto-select first available scope if current choice is unavailable (§9.7)
+        setSelectedScope((prev) => {
+          if (selState === "ok" && res.selection.available && selection?.anchor) {
+            return "selection";
+          }
+          if (res[prev].available) return prev;
+          if (res.selection.available) return "selection";
+          if (res.chapter.available) return "chapter";
+          if (res.paper.available) return "paper";
+          return prev;
+        });
+      } catch {
+        // ignore transient errors
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [currentPaper, activeChapter?.id, effectiveAnchor, selection]);
+
+  // Poll non-terminal jobs every 1s (faster 250ms first polls for snappy Mock UX, §7.2, T-67)
+  const activeJobIdsKey = trackedJobs
+    .filter((t) => t.job.status === "queued" || t.job.status === "running")
+    .map((t) => t.job.id)
+    .join(",");
+
+  useEffect(() => {
+    if (!activeJobIdsKey || !currentPaper) return;
+    const ids = activeJobIdsKey.split(",");
+
+    const pollOnce = async () => {
+      for (const jid of ids) {
+        try {
+          const fresh = await getJob(jid);
+          pollFailCountsRef.current[jid] = 0;
+
+          setTrackedJobs((prev) =>
+            prev.map((item) => {
+              if (item.job.id !== jid) return item;
+              const stageChanged = item.job.stage !== fresh.stage;
+              if (stageChanged && fresh.progress_text) {
+                announce(fresh.progress_text);
+              }
+              return {
+                ...item,
+                job: fresh,
+                stageStartedAtMs: stageChanged ? Date.now() : item.stageStartedAtMs,
+              };
+            })
+          );
+
+          if (fresh.status === "succeeded") {
+            if (fresh.kind === "ask" || fresh.kind === "explain") {
+              const updatedAnswers = await listAnswersApi(currentPaper.id);
+              setAnswers(updatedAnswers);
+              setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
+              announce("AI 回答已生成");
+              if (useAppStore.getState().rightCollapsed) {
+                setAssistantUnseen("new");
+              }
+            } else if (fresh.kind === "translate" && fresh.result) {
+              const res = fresh.result;
+              const trItem: SelectionTranslationItem = {
+                id: fresh.id,
+                text: String(res.text ?? ""),
+                demo: Boolean(res.demo),
+                provider: String(res.provider ?? "mock"),
+                scope_label: String(res.scope_label ?? ""),
+                page: Number(res.page ?? 1),
+                anchor: res.anchor as AnchorObject,
+              };
+              setSelectionTranslations((prev) => [trItem, ...prev.filter((x) => x.id !== trItem.id)]);
+              setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
+              announce("选区翻译已完成");
+              if (useAppStore.getState().rightCollapsed) {
+                setAssistantUnseen("new");
+              }
+            }
+          } else if (fresh.status === "failed") {
+            announce(`任务失败：${fresh.error?.message ?? "未知错误"}`);
+            if (useAppStore.getState().rightCollapsed) {
+              setAssistantUnseen("failed");
+            }
+          } else if (fresh.status === "cancelled") {
+            announce("任务已取消");
+          } else if (fresh.status === "superseded") {
+            announce("旧任务已被新请求取代");
+          }
+        } catch {
+          const fails = (pollFailCountsRef.current[jid] ?? 0) + 1;
+          pollFailCountsRef.current[jid] = fails;
+          if (fails >= 3) {
+            setBackendOffline(true);
+          }
+        }
+      }
+    };
+
+    const fastTimer = window.setTimeout(() => void pollOnce(), 200);
+    const interval = window.setInterval(() => void pollOnce(), 1000);
+    return () => {
+      window.clearTimeout(fastTimer);
+      window.clearInterval(interval);
+    };
+  }, [activeJobIdsKey, currentPaper, announce, setBackendOffline]);
+
+  const registerTrackedJob = useCallback(
+    (
+      jobId: string,
+      kind: "ask" | "explain" | "translate",
+      meta: {
+        question: string;
+        scopeType: ScopeType;
+        scopeLabel: string;
+        anchor?: AnchorObject | null;
+        level?: ExplainLevel;
+        language: AnswerLanguage;
+      }
+    ) => {
+      const placeholder: TrackedJob = {
+        job: {
+          id: jobId,
+          paper_id: currentPaper?.id ?? null,
+          kind,
+          status: "queued",
+          stage: "queued",
+          progress_text: "排队中",
+          progress_current: null,
+          progress_total: null,
+          result: null,
+          error: null,
+          attempt: 1,
+          parent_job_id: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        ...meta,
+        stageStartedAtMs: Date.now(),
+      };
+      setTrackedJobs((prev) => [placeholder, ...prev]);
+    },
+    [currentPaper?.id]
+  );
+
+  // Cloud consent gate (§7.4, T-40..T-43)
+  const withCloudConsent = useCallback(
+    async (
+      scopeLabel: string,
+      paragraphCount: number,
+      charCount: number,
+      runAuthorized: () => Promise<void>,
+      runWhenDenied?: () => Promise<void>
+    ) => {
+      const ps = providerSettings ?? (await getProviderSettingsApi().catch(() => null));
+      if (ps && ps.is_cloud && !ps.consent) {
+        setPendingConsentReq({
+          scopeLabel,
+          paragraphCount,
+          charCount,
+          onAuthorized: runAuthorized,
+          onDenied: runWhenDenied ?? runAuthorized,
+        });
+        return;
+      }
+      await runAuthorized();
+    },
+    [providerSettings]
+  );
+
+  const handleSubmitAsk = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!currentPaper) return;
+    const q = askDraft.trim();
+    if (!q) return;
+    if (scopes && !scopes.provider.ready) return;
+    if (scopes && !scopes[selectedScope].available) return;
+
+    const scopeInfo = scopes?.[selectedScope];
+    const scopeLabel = scopeInfo?.label ?? (selectedScope === "paper" ? "全文" : selectedScope);
+    const paraCount = scopeInfo?.paragraph_count ?? 1;
+    const charCount = scopeInfo?.char_count ?? q.length;
+    const anchorSnapshot = selectedScope === "selection" ? effectiveAnchor : null;
+    const chapterIdSnapshot = selectedScope === "chapter" ? activeChapter?.id ?? null : null;
+
+    const dispatchAsk = async () => {
+      try {
+        const { job_id } = await askQuestionApi(currentPaper.id, {
+          question: q,
+          scope_type: selectedScope,
+          anchor: anchorSnapshot,
+          chapter_id: chapterIdSnapshot,
+          answer_language: answerLanguage,
+        });
+        // §9.9: On HTTP 202 accepted, clear input and move question into tracked job card!
+        setAskDraft("");
+        registerTrackedJob(job_id, "ask", {
+          question: q,
+          scopeType: selectedScope,
+          scopeLabel,
+          anchor: anchorSnapshot,
+          language: answerLanguage,
+        });
+      } catch (err) {
+        setInlineNavError(err instanceof Error ? err.message : "提交提问失败，请重试。");
+      }
+    };
+
+    await withCloudConsent(scopeLabel, paraCount, charCount, dispatchAsk, dispatchAsk);
+  };
+
+  const handleExplainAnchor = async (anchor: AnchorObject) => {
+    if (!currentPaper) return;
+    const scopeLabel = `选中文本 · 第 ${anchor.page} 页`;
+    const dispatchExplain = async () => {
+      try {
+        const { job_id } = await explainSelectionApi(currentPaper.id, {
+          anchor,
+          level: explainLevel,
+          answer_language: answerLanguage,
+        });
+        registerTrackedJob(job_id, "explain", {
+          question: "解释所选文本",
+          scopeType: "selection",
+          scopeLabel,
+          anchor,
+          level: explainLevel,
+          language: answerLanguage,
+        });
+      } catch (err) {
+        setInlineNavError(err instanceof Error ? err.message : "提交解释失败，请重试。");
+      }
+    };
+    await withCloudConsent(
+      scopeLabel,
+      anchor.paragraph_ids.length || 1,
+      anchor.quote.length,
+      dispatchExplain,
+      dispatchExplain
+    );
+  };
+
+  const handleTranslateAnchor = async (anchor: AnchorObject) => {
+    if (!currentPaper) return;
+    const scopeLabel = `选中文本 · 第 ${anchor.page} 页`;
+    const dispatchTr = async () => {
+      try {
+        const { job_id } = await translateSelectionApi(currentPaper.id, anchor);
+        registerTrackedJob(job_id, "translate", {
+          question: "翻译所选文本",
+          scopeType: "selection",
+          scopeLabel,
+          anchor,
+          language: "zh",
+        });
+      } catch (err) {
+        setInlineNavError(err instanceof Error ? err.message : "提交翻译失败，请重试。");
+      }
+    };
+    await withCloudConsent(
+      scopeLabel,
+      anchor.paragraph_ids.length || 1,
+      anchor.quote.length,
+      dispatchTr,
+      dispatchTr
+    );
+  };
 
   const handleReturnToOriginalPosition = useCallback(() => {
     if (!returnPosition || !readerRef.current) return;
@@ -246,7 +643,6 @@ export function App(): React.ReactElement {
         if (err instanceof TypeError) {
           setBackendOffline(true);
         }
-        // Preserve previous searchHits per §9.6 & T-54!
         setSearchError("搜索请求失败，请检查本地服务连接后重试。");
       }
     },
@@ -343,16 +739,117 @@ export function App(): React.ReactElement {
     }
   };
 
+  const handleJumpToEvidence = (ev: EvidenceItem, triggerEl: HTMLElement) => {
+    runWithDraftGuard(() => {
+      if (!currentPaper || !readerRef.current) return;
+      setInlineNavError(null);
+      recordReturnPositionIfEmpty(triggerEl);
+      const bboxes = ev.bboxes ?? [];
+      const minY = bboxes.length ? Math.min(...bboxes.map((b) => b[1])) : 0;
+      const ratio = Math.max(0, Math.min(0.88, (minY - 120) / 842));
+      setActiveHighlight({
+        page: ev.page,
+        paragraphId: ev.paragraph_id,
+        bboxes,
+        quote: ev.quote,
+      });
+      setPageInput(String(ev.page));
+      readerRef.current.jumpToPosition(ev.page, ratio);
+      if (breakpoint === "narrow") {
+        setRightCollapsed(true);
+      }
+    });
+  };
+
+  const handleSaveAnswerAsNote = async (ans: AnswerItem) => {
+    if (!currentPaper) return;
+    // Build anchor from first verified evidence, or fallback to first paragraph in scope
+    const firstEv = ans.evidence[0];
+    let anchor: AnchorObject;
+    if (firstEv) {
+      anchor = {
+        paragraph_id: firstEv.paragraph_id,
+        paragraph_ids: [firstEv.paragraph_id],
+        page: firstEv.page,
+        char_start: firstEv.start_offset,
+        char_end: firstEv.end_offset,
+        text_hash: "",
+        prefix: "",
+        suffix: "",
+        quote: firstEv.quote,
+      };
+    } else {
+      const fallbackPara =
+        paragraphs.find((p) => ans.scope_paragraph_ids.includes(p.id)) ?? paragraphs[0];
+      if (!fallbackPara) return;
+      anchor = {
+        paragraph_id: fallbackPara.id,
+        paragraph_ids: [fallbackPara.id],
+        page: fallbackPara.page,
+        char_start: 0,
+        char_end: Math.min(120, fallbackPara.text.length),
+        text_hash: "",
+        prefix: "",
+        suffix: "",
+        quote: fallbackPara.text.slice(0, 120),
+      };
+    }
+    try {
+      const created = await createNoteApi(currentPaper.id, {
+        anchor,
+        assist_ref: ans.id,
+        annotation: "",
+      });
+      const updatedList = await listNotesApi(currentPaper.id);
+      setNotes(updatedList);
+      setLeftCollapsed(false);
+      setLeftTab("notes");
+      announce("已将回答保存为笔记");
+      window.setTimeout(() => {
+        notesControllerRef.current?.expandAndFocusNote(created.id);
+      }, 40);
+    } catch {
+      setInlineNavError("保存回答为笔记失败，请重试。");
+    }
+  };
+
+  const handleSaveTranslationAsNote = async (tr: SelectionTranslationItem) => {
+    if (!currentPaper) return;
+    try {
+      const created = await createNoteApi(currentPaper.id, {
+        anchor: tr.anchor,
+        assist_text: tr.text,
+        assist_kind: "translation",
+        assist_meta: {
+          scope_type: "selection",
+          scope_label: tr.scope_label,
+          language: "zh",
+          provider: tr.provider,
+          demo: tr.demo,
+        },
+        annotation: "",
+      });
+      const updatedList = await listNotesApi(currentPaper.id);
+      setNotes(updatedList);
+      setLeftCollapsed(false);
+      setLeftTab("notes");
+      announce("已将选区译文保存为笔记");
+      window.setTimeout(() => {
+        notesControllerRef.current?.expandAndFocusNote(created.id);
+      }, 40);
+    } catch {
+      setInlineNavError("保存译文笔记失败，请重试。");
+    }
+  };
+
   // Global keyboard shortcuts (§9.5, R29, T-74)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tgt = e.target as HTMLElement | null;
       const inEditable = Boolean(
-        tgt &&
-          (["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName) || tgt.isContentEditable)
+        tgt && (["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName) || tgt.isContentEditable)
       );
 
-      // Single-key `/` -> focus search box (only when singleKeyEnabled and not in input)
       if (
         e.key === "/" &&
         !e.ctrlKey &&
@@ -369,7 +866,6 @@ export function App(): React.ReactElement {
         return;
       }
 
-      // Ctrl/Cmd + G -> focus page number input
       if ((e.ctrlKey || e.metaKey) && (e.key === "g" || e.key === "G")) {
         if (pageInputRef.current) {
           e.preventDefault();
@@ -392,12 +888,12 @@ export function App(): React.ReactElement {
         }
         if (e.code === "Digit1" || e.key === "1") {
           e.preventDefault();
-          setLeftTab("toc");
+          runWithDraftGuard(() => setLeftTab("toc"));
           return;
         }
         if (e.code === "Digit2" || e.key === "2") {
           e.preventDefault();
-          setLeftTab("search");
+          runWithDraftGuard(() => setLeftTab("search"));
           return;
         }
         if (e.code === "Digit3" || e.key === "3") {
@@ -429,7 +925,6 @@ export function App(): React.ReactElement {
           return;
         }
         if (e.key === "ArrowLeft") {
-          // Always prevent browser Back on Alt+ArrowLeft (§9.5, T-74)!
           e.preventDefault();
           handleReturnToOriginalPosition();
           return;
@@ -446,6 +941,7 @@ export function App(): React.ReactElement {
     setLeftTab,
     setRightCollapsed,
     setRightTab,
+    runWithDraftGuard,
     handleReturnToOriginalPosition,
   ]);
 
@@ -471,14 +967,22 @@ export function App(): React.ReactElement {
     const matchedParas = paragraphs.filter((p) => anchor.paragraph_ids.includes(p.id));
     const bboxes = matchedParas.flatMap((p) => p.bboxes);
     setPinnedSelection({ anchor, bboxes });
+    setActiveAnchorForAsk(anchor);
+    setSelection(null);
 
-    if (action === "ask" || action === "explain") {
+    if (action === "ask") {
+      setSelectedScope("selection");
       setRightCollapsed(false);
       setRightTab("qa");
       window.setTimeout(() => askInputRef.current?.focus(), 20);
+    } else if (action === "explain") {
+      setRightCollapsed(false);
+      setRightTab("qa");
+      await handleExplainAnchor(anchor);
     } else if (action === "translate") {
       setRightCollapsed(false);
-      setRightTab("translate");
+      setRightTab("qa");
+      await handleTranslateAnchor(anchor);
     } else if (action === "save") {
       try {
         const created = await createNoteApi(currentPaper.id, { anchor, annotation: "" });
@@ -494,9 +998,25 @@ export function App(): React.ReactElement {
         setInlineNavError("保存笔记失败，请重试。");
       }
     }
-    setSelection(null);
   };
 
+  const runningCount = trackedJobs.filter(
+    (t) => t.job.status === "queued" || t.job.status === "running"
+  ).length;
+  const collapsedBadgeText =
+    runningCount > 0
+      ? `${runningCount} 进行中`
+      : assistantUnseen === "failed"
+        ? "失败"
+        : assistantUnseen === "new"
+          ? "新回答"
+          : null;
+
+  const allScopesUnavailable = Boolean(
+    scopes && !scopes.selection.available && !scopes.chapter.available && !scopes.paper.available
+  );
+  const providerNotReady = Boolean(scopes && !scopes.provider.ready);
+  const needsConsentLabel = Boolean(providerSettings?.is_cloud && !providerSettings.consent);
   const zoomSelectValue = scaleMode === "fit" ? "fit" : String(Math.round(scale * 100));
 
   return (
@@ -505,12 +1025,10 @@ export function App(): React.ReactElement {
         跳到阅读区
       </a>
 
-      {/* ARIA live polite announcer (§9.5, §12.4.1 4.1.3) */}
       <div aria-live="polite" data-testid="pb-live-region" className="pb-sr-only">
         {liveAnnouncement}
       </div>
 
-      {/* Offline banner (§9.6, T-56) */}
       {backendOffline && (
         <div
           role="status"
@@ -554,7 +1072,7 @@ export function App(): React.ReactElement {
         </div>
       )}
 
-      {/* Topbar (§9.1, §9.5, §9.6) */}
+      {/* Topbar */}
       <header
         style={{
           minHeight: "var(--pb-topbar-h)",
@@ -695,7 +1213,6 @@ export function App(): React.ReactElement {
           )}
         </div>
 
-        {/* Center Reader Controls: Page Jump, Zoom, Search, Return Position */}
         {currentPaper && (
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <form onSubmit={handlePageJumpSubmit} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -762,11 +1279,8 @@ export function App(): React.ReactElement {
                 value={zoomSelectValue}
                 onChange={(e) => {
                   const val = e.target.value;
-                  if (val === "fit") {
-                    readerRef.current?.applyZoom("fit");
-                  } else {
-                    readerRef.current?.applyZoom(Number(val) / 100);
-                  }
+                  if (val === "fit") readerRef.current?.applyZoom("fit");
+                  else readerRef.current?.applyZoom(Number(val) / 100);
                 }}
                 style={{
                   minHeight: "30px",
@@ -785,9 +1299,9 @@ export function App(): React.ReactElement {
                 <option value="200">200%</option>
                 <option value="300">300%</option>
                 <option value="fit">适应宽度</option>
-                {!["50", "75", "100", "125", "150", "200", "300", "fit"].includes(
-                  zoomSelectValue
-                ) && <option value={zoomSelectValue}>{zoomSelectValue}%</option>}
+                {!["50", "75", "100", "125", "150", "200", "300", "fit"].includes(zoomSelectValue) && (
+                  <option value={zoomSelectValue}>{zoomSelectValue}%</option>
+                )}
               </select>
               <button
                 type="button"
@@ -932,15 +1446,33 @@ export function App(): React.ReactElement {
                 background: "var(--pb-surface)",
                 color: "var(--pb-text)",
                 cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
               }}
             >
-              AI 助手
+              <span>AI 助手</span>
+              {rightCollapsed && collapsedBadgeText && (
+                <span
+                  data-testid="pb-assistant-badge"
+                  style={{
+                    fontSize: "0.72rem",
+                    padding: "1px 6px",
+                    borderRadius: "10px",
+                    background:
+                      assistantUnseen === "failed" ? "var(--pb-danger)" : "var(--pb-accent)",
+                    color: "#ffffff",
+                    fontWeight: 600,
+                  }}
+                >
+                  {collapsedBadgeText}
+                </span>
+              )}
             </button>
           )}
         </div>
       </header>
 
-      {/* Inline navigation error bar (role=alert, §9.5, §9.6, T-11, T-54) */}
       {inlineNavError && (
         <div
           role="alert"
@@ -976,17 +1508,9 @@ export function App(): React.ReactElement {
         </div>
       )}
 
-      {/* Main Workspace Area */}
+      {/* Workspace Body */}
       {!currentPaper ? (
-        <main
-          id="pb-reader-scroll"
-          tabIndex={-1}
-          style={{
-            flex: 1,
-            overflowY: "auto",
-            padding: "40px 16px",
-          }}
-        >
+        <main id="pb-reader-scroll" tabIndex={-1} style={{ flex: 1, overflowY: "auto", padding: "40px 16px" }}>
           <div style={{ maxWidth: "640px", margin: "0 auto" }}>
             <ImportDialog inline onImported={handleImported} />
           </div>
@@ -1003,7 +1527,7 @@ export function App(): React.ReactElement {
             minHeight: 0,
           }}
         >
-          {/* Left Column / Drawer (always mounted, hidden via display when collapsed, §9.6) */}
+          {/* Left Column / Drawer */}
           <div
             data-testid="pb-left-column"
             style={
@@ -1054,7 +1578,7 @@ export function App(): React.ReactElement {
             />
           </div>
 
-          {/* Center Column: PDF Continuous Scroll Reader (min-width >= 480px on wide) */}
+          {/* Center Column */}
           <main
             aria-label="主阅读区域"
             data-testid="pb-center-column"
@@ -1079,7 +1603,7 @@ export function App(): React.ReactElement {
             />
           </main>
 
-          {/* Right Column: AI Assistant (always mounted, overlay on medium/narrow, side-by-side 360px on wide) */}
+          {/* Right Column: AI Assistant */}
           <aside
             aria-label="AI 阅读助手"
             data-testid="pb-right-assistant"
@@ -1123,8 +1647,7 @@ export function App(): React.ReactElement {
                   flex: 1,
                   minHeight: "36px",
                   border: "none",
-                  borderBottom:
-                    rightTab === "qa" ? "2px solid var(--pb-accent)" : "2px solid transparent",
+                  borderBottom: rightTab === "qa" ? "2px solid var(--pb-accent)" : "2px solid transparent",
                   background: rightTab === "qa" ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
                   color: rightTab === "qa" ? "var(--pb-accent)" : "var(--pb-text)",
                   fontWeight: rightTab === "qa" ? 600 : 400,
@@ -1143,11 +1666,8 @@ export function App(): React.ReactElement {
                   minHeight: "36px",
                   border: "none",
                   borderBottom:
-                    rightTab === "translate"
-                      ? "2px solid var(--pb-accent)"
-                      : "2px solid transparent",
-                  background:
-                    rightTab === "translate" ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
+                    rightTab === "translate" ? "2px solid var(--pb-accent)" : "2px solid transparent",
+                  background: rightTab === "translate" ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
                   color: rightTab === "translate" ? "var(--pb-accent)" : "var(--pb-text)",
                   fontWeight: rightTab === "translate" ? 600 : 400,
                   cursor: "pointer",
@@ -1157,51 +1677,156 @@ export function App(): React.ReactElement {
               </button>
             </div>
 
-            <div style={{ flex: 1, overflowY: "auto", padding: "12px" }}>
+            {rightTab === "qa" && (
+              <ScopeSelector
+                explainLevel={explainLevel}
+                answerLanguage={answerLanguage}
+                selectedScope={selectedScope}
+                scopes={scopes}
+                onChangeExplainLevel={handleChangeExplainLevel}
+                onChangeAnswerLanguage={handleChangeAnswerLanguage}
+                onChangeScope={setSelectedScope}
+              />
+            )}
+
+            <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px", minHeight: 0 }}>
               <div style={{ display: rightTab === "qa" ? "block" : "none" }}>
-                <p style={{ fontSize: "0.84rem", color: "var(--pb-text-muted)", marginTop: 0 }}>
-                  当前范围章节：{activeChapter ? `${activeChapter.title}（p.${activeChapter.page_start}–${activeChapter.page_end}）` : "全文"}
-                </p>
-                <p style={{ fontSize: "0.84rem", color: "var(--pb-text-muted)" }}>
-                  选中论文文本或选择章节范围发起提问，所有 AI 回答均经过后端逐字证据核验。
-                </p>
+                <JobStatus
+                  trackedJobs={trackedJobs}
+                  onCancel={async (jid) => {
+                    try {
+                      const updated = await cancelJob(jid);
+                      setTrackedJobs((prev) =>
+                        prev.map((item) => (item.job.id === jid ? { ...item, job: updated } : item))
+                      );
+                    } catch {
+                      // already finished
+                    }
+                  }}
+                  onRetry={async (tracked) => {
+                    try {
+                      const { job_id } = await retryJobApi(tracked.job.id);
+                      setTrackedJobs((prev) => prev.filter((x) => x.job.id !== tracked.job.id));
+                      registerTrackedJob(job_id, tracked.job.kind as "ask" | "explain" | "translate", {
+                        question: tracked.question,
+                        scopeType: tracked.scopeType,
+                        scopeLabel: tracked.scopeLabel,
+                        anchor: tracked.anchor,
+                        level: tracked.level,
+                        language: tracked.language,
+                      });
+                    } catch {
+                      setInlineNavError("重试任务失败，请稍后重试。");
+                    }
+                  }}
+                  onEditAndRetry={(tracked) => {
+                    // Restore exact question, scope, level, language into input (§9.9, T-68)
+                    setAskDraft(tracked.question);
+                    setSelectedScope(tracked.scopeType);
+                    if (tracked.level) handleChangeExplainLevel(tracked.level);
+                    handleChangeAnswerLanguage(tracked.language);
+                    if (tracked.anchor) setActiveAnchorForAsk(tracked.anchor);
+                    askInputRef.current?.focus();
+                  }}
+                  onDismiss={(jid) => {
+                    setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
+                  }}
+                />
+
+                <AnswerPanel
+                  answers={answers}
+                  selectionTranslations={selectionTranslations}
+                  paperFileMissing={currentPaper.file_missing}
+                  onJumpToEvidence={handleJumpToEvidence}
+                  onJumpToPage={(pg, bboxes, quote, triggerEl) => {
+                    runWithDraftGuard(() => {
+                      recordReturnPositionIfEmpty(triggerEl);
+                      setActiveHighlight({ page: pg, bboxes, quote });
+                      setPageInput(String(pg));
+                      readerRef.current?.jumpToPosition(pg, 0);
+                    });
+                  }}
+                  onSaveAnswerAsNote={(ans) => void handleSaveAnswerAsNote(ans)}
+                  onSaveTranslationAsNote={(tr) => void handleSaveTranslationAsNote(tr)}
+                />
               </div>
+
               <div style={{ display: rightTab === "translate" ? "block" : "none" }}>
                 <p style={{ fontSize: "0.84rem", color: "var(--pb-text-muted)", marginTop: 0 }}>
-                  在正文中选中句子点击“翻译”，或在 M6 开启整章中英对照。
+                  在正文中选中句子点击“翻译”即可获得局部译文；章节与全文中英对照及术语表将在 M6 启用。
                 </p>
               </div>
             </div>
 
-            <div
+            {/* Bottom Ask Input Form */}
+            <form
+              onSubmit={(e) => void handleSubmitAsk(e)}
               style={{
                 padding: "10px 12px",
                 borderTop: "1px solid var(--pb-border-light)",
                 background: "var(--pb-surface)",
+                flexShrink: 0,
               }}
             >
               <label htmlFor="pb-ask-input" style={{ display: "block", fontSize: "0.8rem", marginBottom: "4px" }}>
-                围绕原文提问
+                围绕原文提问（Alt+Q）
               </label>
               <textarea
                 id="pb-ask-input"
                 ref={askInputRef}
                 data-testid="pb-ask-input"
                 rows={2}
-                placeholder="输入问题…"
+                disabled={providerNotReady}
+                placeholder={
+                  providerNotReady ? "尚未配置模型，见设置" : "输入英文或中文问题，仅依据所选范围回答…"
+                }
                 value={askDraft}
                 onChange={(e) => setAskDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleSubmitAsk();
+                  }
+                }}
                 style={{
                   width: "100%",
                   padding: "6px 8px",
                   borderRadius: "6px",
                   border: "1px solid var(--pb-border)",
-                  background: "var(--pb-surface)",
+                  background: providerNotReady ? "var(--pb-surface-subtle)" : "var(--pb-surface)",
                   color: "var(--pb-text)",
                   resize: "vertical",
                 }}
               />
-            </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "8px", marginTop: "6px" }}>
+                <button
+                  type="submit"
+                  data-testid="pb-ask-submit-btn"
+                  disabled={providerNotReady || allScopesUnavailable || !askDraft.trim()}
+                  style={{
+                    minHeight: "32px",
+                    padding: "5px 14px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background:
+                      providerNotReady || allScopesUnavailable || !askDraft.trim()
+                        ? "var(--pb-surface-subtle)"
+                        : "var(--pb-accent)",
+                    color:
+                      providerNotReady || allScopesUnavailable || !askDraft.trim()
+                        ? "var(--pb-text-muted)"
+                        : "var(--pb-accent-contrast)",
+                    fontWeight: 600,
+                    cursor:
+                      providerNotReady || allScopesUnavailable || !askDraft.trim()
+                        ? "not-allowed"
+                        : "pointer",
+                  }}
+                >
+                  {needsConsentLabel ? "提交（需要授权）" : "提交提问"}
+                </button>
+              </div>
+            </form>
           </aside>
         </div>
       )}
@@ -1219,6 +1844,29 @@ export function App(): React.ReactElement {
           paperId={currentPaper.id}
           notesCount={notes.length}
           onClose={() => setShowExportPreview(false)}
+        />
+      )}
+
+      {pendingConsentReq && providerSettings && (
+        <ConsentDialog
+          providerName={providerSettings.name}
+          modelName={providerSettings.model}
+          scopeLabel={pendingConsentReq.scopeLabel}
+          paragraphCount={pendingConsentReq.paragraphCount}
+          charCount={pendingConsentReq.charCount}
+          onAllow={async (mode) => {
+            const req = pendingConsentReq;
+            setPendingConsentReq(null);
+            await grantConsentApi(providerSettings.name, mode);
+            await refreshProviderSettings();
+            await req.onAuthorized();
+          }}
+          onDeny={async () => {
+            const req = pendingConsentReq;
+            setPendingConsentReq(null);
+            announce("已拒绝云端模型授权");
+            await req.onDenied();
+          }}
         />
       )}
 
@@ -1267,10 +1915,7 @@ export function App(): React.ReactElement {
       )}
 
       {showImportModal && (
-        <ImportDialog
-          onImported={handleImported}
-          onClose={() => setShowImportModal(false)}
-        />
+        <ImportDialog onImported={handleImported} onClose={() => setShowImportModal(false)} />
       )}
 
       {showSettingsModal && (
@@ -1295,7 +1940,7 @@ export function App(): React.ReactElement {
           <div
             style={{
               width: "100%",
-              maxWidth: "460px",
+              maxWidth: "480px",
               background: "var(--pb-surface)",
               border: "1px solid var(--pb-border)",
               borderRadius: "10px",
@@ -1303,6 +1948,11 @@ export function App(): React.ReactElement {
             }}
           >
             <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>设置</h2>
+            <p style={{ fontSize: "0.85rem", color: "var(--pb-text-muted)" }}>
+              当前提供方：{providerSettings?.name ?? "mock"}
+              {providerSettings?.api_format ? `（协议：${providerSettings.api_format}）` : ""}
+              {providerSettings?.model ? ` · 模型：${providerSettings.model}` : ""}
+            </p>
             <label
               style={{
                 display: "flex",
