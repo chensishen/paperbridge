@@ -7,9 +7,12 @@ import {
   cancelJob,
   ChapterItem,
   createNoteApi,
+  deletePaperApi,
+  DeletePreview,
   EvidenceItem,
   explainSelectionApi,
   fetchAllParagraphs,
+  getDeletePreviewApi,
   getJob,
   getProviderSettingsApi,
   getScopesApi,
@@ -35,7 +38,7 @@ import { ConsentDialog } from "./components/ConsentDialog";
 import { ExportPreview } from "./components/ExportPreview";
 import { ImportDialog } from "./components/ImportDialog";
 import { JobStatus, TrackedJob } from "./components/JobStatus";
-import { NotesController, NotesPanel } from "./components/NotesPanel";
+import { clearNoteDraft, NotesController, NotesPanel } from "./components/NotesPanel";
 import { Reader, ReaderHandle } from "./components/Reader";
 import {
   AnswerLanguage,
@@ -44,6 +47,7 @@ import {
   ScopeType,
 } from "./components/ScopeSelector";
 import { SelectionToolbar } from "./components/SelectionToolbar";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
 
@@ -112,6 +116,7 @@ export function App(): React.ReactElement {
   const [showExportPreview, setShowExportPreview] = useState(false);
   const [showPapersMenu, setShowPapersMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [deletePaperPreview, setDeletePaperPreview] = useState<DeletePreview | null>(null);
   const [pendingGuardedAction, setPendingGuardedAction] = useState<(() => void) | null>(null);
   const [pendingConsentReq, setPendingConsentReq] = useState<{
     scopeLabel: string;
@@ -513,10 +518,17 @@ export function App(): React.ReactElement {
     const q = askDraft.trim();
     if (!q) return;
     if (scopes && !scopes.provider.ready) return;
-    if (scopes && !scopes[selectedScope].available) return;
+    const scopeAvailable =
+      selectedScope === "selection"
+        ? Boolean(effectiveAnchor)
+        : !scopes || scopes[selectedScope].available;
+    if (!scopeAvailable) return;
 
     const scopeInfo = scopes?.[selectedScope];
-    const scopeLabel = scopeInfo?.label ?? (selectedScope === "paper" ? "全文" : selectedScope);
+    const scopeLabel =
+      selectedScope === "selection" && effectiveAnchor
+        ? `选中文本 · 第 ${effectiveAnchor.page} 页`
+        : scopeInfo?.label ?? (selectedScope === "paper" ? "全文" : selectedScope);
     const paraCount = scopeInfo?.paragraph_count ?? 1;
     const charCount = scopeInfo?.char_count ?? q.length;
     const anchorSnapshot = selectedScope === "selection" ? effectiveAnchor : null;
@@ -1436,7 +1448,13 @@ export function App(): React.ReactElement {
               type="button"
               data-testid="pb-toggle-right-btn"
               aria-expanded={!rightCollapsed}
-              aria-label={rightCollapsed ? "展开助手" : "折叠助手"}
+              aria-label={
+                rightCollapsed
+                  ? collapsedBadgeText
+                    ? `展开 AI 助手（${collapsedBadgeText}）`
+                    : "展开 AI 助手"
+                  : "折叠 AI 助手"
+              }
               onClick={toggleRightCollapsed}
               style={{
                 minHeight: "30px",
@@ -1919,75 +1937,92 @@ export function App(): React.ReactElement {
       )}
 
       {showSettingsModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="应用设置"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setShowSettingsModal(false);
+        <SettingsPanel
+          providerSettings={providerSettings}
+          papers={papersList}
+          singleKeyEnabled={singleKeyEnabled}
+          onToggleSingleKey={setSingleKeyEnabled}
+          onRefreshProvider={refreshProviderSettings}
+          onRequestDeletePaper={(p) => {
+            runWithDraftGuard(async () => {
+              try {
+                const preview = await getDeletePreviewApi(p.id);
+                setDeletePaperPreview(preview);
+              } catch {
+                setInlineNavError("获取论文删除信息失败。");
+              }
+            });
           }}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1300,
-            background: "rgba(15, 23, 42, 0.5)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "16px",
-          }}
-        >
-          <div
-            style={{
-              width: "100%",
-              maxWidth: "480px",
-              background: "var(--pb-surface)",
-              border: "1px solid var(--pb-border)",
-              borderRadius: "10px",
-              padding: "20px",
-            }}
-          >
-            <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>设置</h2>
-            <p style={{ fontSize: "0.85rem", color: "var(--pb-text-muted)" }}>
-              当前提供方：{providerSettings?.name ?? "mock"}
-              {providerSettings?.api_format ? `（协议：${providerSettings.api_format}）` : ""}
-              {providerSettings?.model ? ` · 模型：${providerSettings.model}` : ""}
-            </p>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                cursor: "pointer",
-                margin: "12px 0",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={singleKeyEnabled}
-                onChange={(e) => setSingleKeyEnabled(e.target.checked)}
-              />
-              <span>启用单键快捷键（/ 搜索，J/K 切换段落）</span>
-            </label>
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "16px" }}>
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                style={{
-                  minHeight: "32px",
-                  padding: "6px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--pb-border)",
-                  background: "var(--pb-surface)",
-                  color: "var(--pb-text)",
-                  cursor: "pointer",
-                }}
-              >
-                关闭
-              </button>
+          onAnnounce={announce}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {deletePaperPreview && (
+        <ConfirmDialog
+          testId="pb-delete-paper-dialog"
+          title="确认删除论文"
+          description={
+            <div>
+              <p style={{ margin: "0 0 8px" }}>
+                即将永久清除论文 <strong>{deletePaperPreview.title}</strong> 的全部本地数据：
+              </p>
+              <ul style={{ margin: "0 0 8px", paddingLeft: "20px" }}>
+                <li>原始 PDF 文件</li>
+                <li>
+                  {deletePaperPreview.chapters_count} 个章节与 {deletePaperPreview.paragraphs_count} 个段落
+                </li>
+                <li>{deletePaperPreview.notes_count} 条笔记</li>
+                <li>{deletePaperPreview.answers_count} 条 AI 回答</li>
+                <li>{deletePaperPreview.translations_count} 条译文</li>
+              </ul>
+              <p style={{ margin: 0, fontWeight: 600 }}>
+                云端发送记录：
+                {deletePaperPreview.sent_to_cloud
+                  ? `曾发送至云端提供方（${deletePaperPreview.cloud_provider}），删除后将同步发起云端删除请求。`
+                  : "从未发送到云端提供方。"}
+              </p>
             </div>
-          </div>
-        </div>
+          }
+          onCancel={() => setDeletePaperPreview(null)}
+          actions={[
+            {
+              id: "cancel",
+              label: "取消",
+              variant: "secondary",
+              autoFocus: true,
+              onClick: () => setDeletePaperPreview(null),
+            },
+            {
+              id: "confirm-delete-paper",
+              label: "确认删除",
+              variant: "danger",
+              onClick: async () => {
+                const targetId = deletePaperPreview.paper_id;
+                setDeletePaperPreview(null);
+                try {
+                  // Clear local note drafts for this paper if it is current (§13 pitfall)
+                  if (currentPaper?.id === targetId) {
+                    notes.forEach((n) => clearNoteDraft(n.id));
+                  }
+                  const res = await deletePaperApi(targetId);
+                  announce(
+                    res.remote_status === "pending"
+                      ? "本地论文已清除，云端删除待确认"
+                      : res.remote_status === "confirmed"
+                        ? "本地与云端已确认删除"
+                        : res.remote_status === "failed"
+                          ? "本地已清除，但云端删除失败，可在设置中重试"
+                          : "论文及相关本地数据已全部清除"
+                  );
+                  await loadPaperData();
+                } catch {
+                  setInlineNavError("删除论文失败，请稍后重试。");
+                }
+              },
+            },
+          ]}
+        />
       )}
     </div>
   );

@@ -17,6 +17,16 @@ export function SelectionToolbar({
   const hasFormula = Boolean(selection.anchor?.has_formula);
 
   useEffect(() => {
+    if (!selection.resolving && selection.anchor && toolbarRef.current) {
+      const active = document.activeElement;
+      if (!active || !toolbarRef.current.contains(active)) {
+        const firstBtn = toolbarRef.current.querySelector<HTMLButtonElement>("button");
+        firstBtn?.focus();
+      }
+    }
+  }, [selection.resolving, selection.anchor]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();

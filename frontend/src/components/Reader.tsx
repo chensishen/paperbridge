@@ -920,6 +920,16 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       if (tgt && ["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+      if (e.key === "Enter" && focusedParaId) {
+        const curPara = paragraphs.find((p) => p.id === focusedParaId);
+        if (curPara) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleActivatePara(curPara);
+          return;
+        }
+      }
+
       if (e.key === "j" || e.key === "J" || e.key === "k" || e.key === "K") {
         e.preventDefault();
         if (!paragraphs.length) return;
@@ -936,12 +946,19 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         const ratio = Math.max(0, Math.min(0.9, (minY - 40) / pageDims.height));
         jumpToPosition(nextPara.page, ratio);
 
-        window.setTimeout(() => {
-          const domEl = scrollContainerRef.current?.querySelector<HTMLElement>(
-            `[data-paragraph-id="${nextPara.id}"]`
-          );
-          domEl?.focus({ preventScroll: true });
-        }, 60);
+        const immediateDom = scrollContainerRef.current?.querySelector<HTMLElement>(
+          `[data-paragraph-id="${nextPara.id}"]`
+        );
+        if (immediateDom) {
+          immediateDom.focus({ preventScroll: true });
+        } else {
+          window.setTimeout(() => {
+            const domEl = scrollContainerRef.current?.querySelector<HTMLElement>(
+              `[data-paragraph-id="${nextPara.id}"]`
+            );
+            domEl?.focus({ preventScroll: true });
+          }, 60);
+        }
       }
     },
     [
@@ -952,6 +969,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       pageDims.height,
       returnPosition,
       jumpToPosition,
+      handleActivatePara,
       setSelection,
       setPinnedSelection,
       clearReturnPosition,

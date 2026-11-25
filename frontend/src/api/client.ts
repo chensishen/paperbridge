@@ -190,6 +190,34 @@ export interface SelectionTranslationItem {
   anchor: AnchorObject;
 }
 
+export interface DeletePreview {
+  paper_id: string;
+  title: string;
+  chapters_count: number;
+  paragraphs_count: number;
+  notes_count: number;
+  answers_count: number;
+  translations_count: number;
+  sent_to_cloud: boolean;
+  cloud_provider: string | null;
+}
+
+export interface DeletionRecord {
+  id: string;
+  target_kind: "paper";
+  target_id: string;
+  target_label: string;
+  provider: string | null;
+  local_status: "local_cleared";
+  remote_status: "not_applicable" | "pending" | "confirmed" | "failed";
+  remote_reference: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  attempt: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (resp.status === 204) {
@@ -422,4 +450,28 @@ export async function retryJobApi(jobId: string, force = false): Promise<{ job_i
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ force }),
   });
+}
+
+export async function getDeletePreviewApi(paperId: string): Promise<DeletePreview> {
+  return apiFetch<DeletePreview>(`/api/papers/${paperId}/delete-preview`);
+}
+
+export async function deletePaperApi(
+  paperId: string
+): Promise<{ deletion_id: string; remote_status: string }> {
+  return apiFetch<{ deletion_id: string; remote_status: string }>(`/api/papers/${paperId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listDeletionsApi(): Promise<DeletionRecord[]> {
+  const res = await apiFetch<{ deletions: DeletionRecord[] }>("/api/deletions");
+  return res.deletions;
+}
+
+export async function retryDeletionApi(deletionId: string): Promise<DeletionRecord> {
+  const res = await apiFetch<{ deletion: DeletionRecord }>(`/api/deletions/${deletionId}/retry`, {
+    method: "POST",
+  });
+  return res.deletion;
 }

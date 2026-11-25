@@ -78,17 +78,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     deletion_service = DeletionService(db=db, settings=settings, job_manager=job_manager)
 
     async def _handle_import(ctx: JobContext) -> dict[str, object]:
-        return await run_import_job(ctx, db, settings)
+        return await run_import_job(ctx, db, app.state.settings)
 
     async def _handle_qa(ctx: JobContext) -> dict[str, object]:
-        return await run_qa_job(ctx, db, settings)
+        return await run_qa_job(ctx, db, app.state.settings)
 
     async def _handle_translate(ctx: JobContext) -> dict[str, object]:
         if ctx.payload.get("mode") == "selection":
-            return await run_selection_translate_job(ctx, db, settings)
+            return await run_selection_translate_job(ctx, db, app.state.settings)
         from app.qa.translator import run_batch_translate_job
 
-        return await run_batch_translate_job(ctx, db, settings)
+        return await run_batch_translate_job(ctx, db, app.state.settings)
 
     job_manager.register_handler("import", _handle_import)
     job_manager.register_handler("ask", _handle_qa)

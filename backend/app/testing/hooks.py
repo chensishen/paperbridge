@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -16,6 +17,28 @@ from app.testing.fake_cloud import fake_cloud_state
 router = APIRouter(prefix="/api/_test", tags=["test-hooks"])
 
 
+class SetProviderPayload(BaseModel):
+    provider: str = "mock"
+    openai_base_url: str = ""
+    openai_api_key: str = ""
+    openai_model: str = ""
+
+
+@router.post("/set-provider")
+async def set_test_provider(payload: SetProviderPayload, request: Request) -> dict[str, Any]:
+    cur = request.app.state.settings
+    updated = replace(
+        cur,
+        provider=payload.provider,
+        openai_base_url=payload.openai_base_url,
+        openai_api_key=payload.openai_api_key,
+        openai_model=payload.openai_model,
+    )
+    request.app.state.settings = updated
+    request.app.state.deletion_service.settings = updated
+    return {"ok": True, "provider": updated.provider}
+
+
 @router.post("/reset-db")
 async def reset_test_db(request: Request) -> dict[str, Any]:
     db = request.app.state.db
@@ -24,6 +47,16 @@ async def reset_test_db(request: Request) -> dict[str, Any]:
     await job_manager.shutdown()
     set_override_now(None)
     fake_cloud_state.reset()
+    # Reset provider back to mock cleanly between E2E tests
+    reset_settings = replace(
+        settings,
+        provider="mock",
+        openai_base_url="",
+        openai_api_key="",
+        openai_model="",
+    )
+    request.app.state.settings = reset_settings
+    request.app.state.deletion_service.settings = reset_settings
     with db.write_tx() as conn:
         for tbl in (
             "deletion_requests",

@@ -28,22 +28,10 @@ RIGHT_X0, RIGHT_X1 = 313.0, 541.0
 
 def _stabilize_pdf_bytes(raw: bytes) -> bytes:
     """Normalize PDF trailer /ID and embedded timestamps so two saves produce identical bytes."""
-    pattern = re.compile(rb"/ID\s*\[\s*<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]+>\s*\]")
-
-    def _repl(match: re.Match[bytes]) -> bytes:
-        orig = match.group(0)
-        # Preserve exact byte length so startxref offsets never shift
-        hex_matches = list(re.finditer(rb"<([0-9A-Fa-f]+)>", orig))
-        if len(hex_matches) == 2:
-            out = bytearray(orig)
-            for hm in hex_matches:
-                ln = hm.end(1) - hm.start(1)
-                rep = (FIXED_ID_HEX * ((ln // len(FIXED_ID_HEX)) + 1))[:ln]
-                out[hm.start(1) : hm.end(1)] = rep
-            return bytes(out)
-        return orig
-
-    out_bytes = pattern.sub(_repl, raw)
+    pdf_str = rb"(?:<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))"
+    pattern = re.compile(rb"/ID\s*\[\s*" + pdf_str + rb"\s*" + pdf_str + rb"\s*\]")
+    fixed_id = b"/ID[<" + FIXED_ID_HEX + b"><" + FIXED_ID_HEX + b">]"
+    out_bytes = pattern.sub(fixed_id, raw)
     # Normalize any 14-digit PDF date stamp D:YYYYMMDDHHMMSS in-place (exact same byte length)
     out_bytes = re.sub(rb"D:\d{14}", b"D:20260101000000", out_bytes)
     return out_bytes

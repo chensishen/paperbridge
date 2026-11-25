@@ -1,0 +1,475 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DeletionRecord,
+  listDeletionsApi,
+  PaperSummary,
+  ProviderSettings,
+  retryDeletionApi,
+  revokeConsentApi,
+} from "../api/client";
+
+interface SettingsPanelProps {
+  providerSettings: ProviderSettings | null;
+  papers: PaperSummary[];
+  singleKeyEnabled: boolean;
+  onToggleSingleKey: (enabled: boolean) => void;
+  onRefreshProvider: () => Promise<void>;
+  onRequestDeletePaper: (paper: PaperSummary) => void;
+  onAnnounce: (msg: string) => void;
+  onClose: () => void;
+}
+
+export function SettingsPanel({
+  providerSettings,
+  papers,
+  singleKeyEnabled,
+  onToggleSingleKey,
+  onRefreshProvider,
+  onRequestDeletePaper,
+  onAnnounce,
+  onClose,
+}: SettingsPanelProps): React.ReactElement {
+  const [deletions, setDeletions] = useState<DeletionRecord[]>([]);
+  const [loadingDeletions, setLoadingDeletions] = useState(false);
+  const [theme, setTheme] = useState<string>(() => document.documentElement.getAttribute("data-theme") || "auto");
+  const pollCountRef = useRef(0);
+
+  const loadDeletions = useCallback(async () => {
+    setLoadingDeletions(true);
+    try {
+      const items = await listDeletionsApi();
+      setDeletions(items);
+    } catch {
+      // ignore offline
+    } finally {
+      setLoadingDeletions(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDeletions();
+  }, [loadDeletions]);
+
+  // Auto-poll pending remote deletions every 30s up to 20 times (§9.9, T-69)
+  const hasPending = deletions.some((d) => d.remote_status === "pending");
+  useEffect(() => {
+    if (!hasPending) return;
+    pollCountRef.current = 0;
+    const timer = window.setInterval(async () => {
+      if (pollCountRef.current >= 20) {
+        window.clearInterval(timer);
+        return;
+      }
+      pollCountRef.current += 1;
+      await loadDeletions();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [hasPending, loadDeletions]);
+
+  const handleThemeChange = (next: string) => {
+    setTheme(next);
+    if (next === "light" || next === "dark") {
+      document.documentElement.setAttribute("data-theme", next);
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  };
+
+  const renderRemoteStatus = (rec: DeletionRecord) => {
+    if (rec.remote_status === "confirmed") {
+      return (
+        <span
+          style={{
+            padding: "2px 6px",
+            borderRadius: "4px",
+            background: "var(--pb-success-bg)",
+            color: "var(--pb-success)",
+            border: "1px solid var(--pb-success)",
+            fontSize: "0.75rem",
+            fontWeight: 600,
+          }}
+        >
+          ✓ 云端已确认删除
+        </span>
+      );
+    }
+    if (rec.remote_status === "pending") {
+      return (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+          <span
+            style={{
+              padding: "2px 6px",
+              borderRadius: "4px",
+              background: "var(--pb-warn-bg)",
+              color: "var(--pb-warn)",
+              border: "1px solid var(--pb-warn)",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+            }}
+          >
+            ⏳ 云端删除待确认
+          </span>
+          <button
+            type="button"
+            data-testid={`pb-deletion-refresh-${rec.id}`}
+            onClick={() => void loadDeletions()}
+            style={{
+              minHeight: "26px",
+              padding: "2px 8px",
+              borderRadius: "4px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              fontSize: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            刷新状态
+          </button>
+        </span>
+      );
+    }
+    if (rec.remote_status === "failed") {
+      return (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+          <span
+            style={{
+              padding: "2px 6px",
+              borderRadius: "4px",
+              background: "var(--pb-danger-bg)",
+              color: "var(--pb-danger)",
+              border: "1px solid var(--pb-danger)",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+            }}
+          >
+            ✕ 云端删除失败{rec.error_message ? `：${rec.error_message}` : ""}
+          </span>
+          <button
+            type="button"
+            data-testid={`pb-deletion-retry-${rec.id}`}
+            onClick={async () => {
+              try {
+                const updated = await retryDeletionApi(rec.id);
+                setDeletions((prev) => prev.map((x) => (x.id === rec.id ? updated : x)));
+                onAnnounce("已重新发起云端删除请求");
+              } catch {
+                onAnnounce("重试云端删除失败");
+              }
+            }}
+            style={{
+              minHeight: "26px",
+              padding: "2px 8px",
+              borderRadius: "4px",
+              border: "1px solid var(--pb-danger)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-danger)",
+              fontSize: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            重试
+          </button>
+        </span>
+      );
+    }
+    const reasonText =
+      rec.error_message && rec.error_message.includes("未提供删除接口")
+        ? "提供方未提供删除接口"
+        : "无需云端删除";
+    return (
+      <span
+        style={{
+          padding: "2px 6px",
+          borderRadius: "4px",
+          background: "var(--pb-surface-subtle)",
+          color: "var(--pb-text-muted)",
+          border: "1px solid var(--pb-border-light)",
+          fontSize: "0.75rem",
+        }}
+      >
+        — {reasonText}
+      </span>
+    );
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="应用设置与数据管理"
+      data-testid="pb-settings-dialog"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1400,
+        background: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "600px",
+          maxHeight: "86vh",
+          overflowY: "auto",
+          background: "var(--pb-surface)",
+          border: "1px solid var(--pb-border)",
+          borderRadius: "10px",
+          padding: "20px",
+          boxShadow: "0 12px 30px rgba(0, 0, 0, 0.24)",
+        }}
+      >
+        <h2 style={{ marginTop: 0, fontSize: "1.15rem" }}>设置</h2>
+
+        {/* Provider & Consent (§7.3, §7.4, T-43) */}
+        <section aria-label="模型与授权设置" style={{ marginBottom: "18px" }}>
+          <h3 style={{ fontSize: "0.95rem", margin: "0 0 8px" }}>模型提供方与授权</h3>
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "6px",
+              background: "var(--pb-surface-subtle)",
+              fontSize: "0.85rem",
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+            }}
+          >
+            <div>
+              当前提供方：<strong>{providerSettings?.name ?? "mock"}</strong>
+              {providerSettings?.api_format ? `（协议：${providerSettings.api_format}）` : ""}
+              {providerSettings?.model ? ` · 模型：${providerSettings.model}` : ""}
+            </div>
+            <div>
+              配置状态：{providerSettings?.configured ? "✓ 已就绪" : "⚠ 未完成配置（请检查后端环境变量）"}
+            </div>
+            {providerSettings?.is_cloud && (
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <span>
+                  云端授权状态：
+                  {providerSettings.consent === "always"
+                    ? "始终允许"
+                    : providerSettings.consent === "session"
+                      ? "本次会话已允许"
+                      : "未授权"}
+                </span>
+                {providerSettings.consent && (
+                  <button
+                    type="button"
+                    data-testid="pb-revoke-consent-btn"
+                    onClick={async () => {
+                      await revokeConsentApi(providerSettings.name);
+                      await onRefreshProvider();
+                      onAnnounce("已撤销云端模型授权");
+                    }}
+                    style={{
+                      minHeight: "28px",
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "1px solid var(--pb-danger)",
+                      background: "var(--pb-surface)",
+                      color: "var(--pb-danger)",
+                      cursor: "pointer",
+                      fontSize: "0.8rem",
+                    }}
+                  >
+                    撤销授权
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Keyboard & Theme (§9.5, T-74) */}
+        <section aria-label="快捷键与外观" style={{ marginBottom: "18px" }}>
+          <h3 style={{ fontSize: "0.95rem", margin: "0 0 8px" }}>快捷键与主题</h3>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              cursor: "pointer",
+              marginBottom: "10px",
+              fontSize: "0.88rem",
+            }}
+          >
+            <input
+              type="checkbox"
+              data-testid="pb-single-key-toggle"
+              checked={singleKeyEnabled}
+              onChange={(e) => onToggleSingleKey(e.target.checked)}
+            />
+            <span>启用单键快捷键（/ 聚焦搜索框，J/K 切换阅读段落）</span>
+          </label>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.88rem" }}>
+            <label htmlFor="pb-theme-select">界面主题</label>
+            <select
+              id="pb-theme-select"
+              data-testid="pb-theme-select"
+              value={theme}
+              onChange={(e) => handleThemeChange(e.target.value)}
+              style={{
+                minHeight: "30px",
+                padding: "3px 8px",
+                borderRadius: "5px",
+                border: "1px solid var(--pb-border)",
+                background: "var(--pb-surface)",
+                color: "var(--pb-text)",
+              }}
+            >
+              <option value="auto">跟随系统</option>
+              <option value="light">浅色主题</option>
+              <option value="dark">深色主题</option>
+            </select>
+          </div>
+        </section>
+
+        {/* Data & Deletion (§9.9, T-69) */}
+        <section aria-label="数据与删除" data-testid="pb-data-deletion-section" style={{ marginBottom: "18px" }}>
+          <h3 style={{ fontSize: "0.95rem", margin: "0 0 8px" }}>数据与删除</h3>
+
+          {papers.length > 0 && (
+            <div style={{ marginBottom: "12px" }}>
+              <div style={{ fontSize: "0.82rem", color: "var(--pb-text-muted)", marginBottom: "6px" }}>
+                已导入论文（删除将永久清除本地 PDF、章节、笔记、回答与译文）
+              </div>
+              <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "6px" }}>
+                {papers.map((p) => (
+                  <li
+                    key={p.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--pb-border-light)",
+                    }}
+                  >
+                    <span style={{ fontSize: "0.85rem" }}>
+                      {p.title}（{p.page_count} 页）
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`pb-delete-paper-btn-${p.id}`}
+                      onClick={() => onRequestDeletePaper(p)}
+                      style={{
+                        minHeight: "28px",
+                        padding: "3px 10px",
+                        borderRadius: "5px",
+                        border: "1px solid var(--pb-danger)",
+                        background: "var(--pb-surface)",
+                        color: "var(--pb-danger)",
+                        cursor: "pointer",
+                        fontSize: "0.8rem",
+                      }}
+                    >
+                      删除论文
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
+            <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>删除记录</span>
+            <button
+              type="button"
+              data-testid="pb-refresh-deletions-btn"
+              disabled={loadingDeletions}
+              onClick={() => void loadDeletions()}
+              style={{
+                minHeight: "28px",
+                padding: "2px 10px",
+                borderRadius: "5px",
+                border: "1px solid var(--pb-border-light)",
+                background: "var(--pb-surface)",
+                color: "var(--pb-text)",
+                fontSize: "0.78rem",
+                cursor: "pointer",
+              }}
+            >
+              {loadingDeletions ? "刷新中…" : "手动刷新"}
+            </button>
+          </div>
+
+          {deletions.length === 0 ? (
+            <p style={{ fontSize: "0.82rem", color: "var(--pb-text-muted)", margin: "4px 0" }}>
+              暂无删除记录。
+            </p>
+          ) : (
+            <ul
+              data-testid="pb-deletion-history-list"
+              style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "8px" }}
+            >
+              {deletions.map((rec) => (
+                <li
+                  key={rec.id}
+                  data-testid={`pb-deletion-row-${rec.id}`}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid var(--pb-border-light)",
+                    background: "var(--pb-surface)",
+                    fontSize: "0.82rem",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "5px",
+                  }}
+                >
+                  <div style={{ fontWeight: 600 }}>{rec.target_label}</div>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                    <span
+                      style={{
+                        padding: "2px 6px",
+                        borderRadius: "4px",
+                        background: "var(--pb-success-bg)",
+                        color: "var(--pb-success)",
+                        border: "1px solid var(--pb-success)",
+                        fontSize: "0.75rem",
+                        fontWeight: 600,
+                      }}
+                    >
+                      ✓ 本地已清除
+                    </span>
+                    {renderRemoteStatus(rec)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            data-testid="pb-settings-close-btn"
+            onClick={onClose}
+            style={{
+              minHeight: "34px",
+              padding: "6px 16px",
+              borderRadius: "6px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              cursor: "pointer",
+            }}
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
