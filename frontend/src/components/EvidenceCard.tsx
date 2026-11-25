@@ -16,10 +16,10 @@ export function EvidenceCard({
     <div
       data-testid={`pb-evidence-card-${evidence.id}`}
       style={{
-        border: "1px solid var(--pb-border-light)",
-        borderRadius: "6px",
+        border: "1px solid var(--pb-border-subtle)",
+        borderRadius: "8px",
         padding: "8px 10px",
-        background: "var(--pb-surface)",
+        background: "var(--pb-surface-subtle)",
       }}
     >
       <div
@@ -85,12 +85,13 @@ export function EvidenceCard({
       <blockquote
         style={{
           margin: 0,
-          padding: "5px 9px",
+          padding: "6px 10px",
           borderLeft: "3px solid var(--pb-quote-border)",
-          background: "var(--pb-surface-subtle)",
+          borderRadius: "0 6px 6px 0",
+          background: "var(--pb-surface)",
           fontFamily: "var(--pb-font-serif)",
-          fontSize: "0.83rem",
-          lineHeight: 1.5,
+          fontSize: "0.82rem",
+          lineHeight: 1.55,
         }}
       >
         {evidence.quote}

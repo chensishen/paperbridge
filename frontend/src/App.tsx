@@ -1212,12 +1212,13 @@ export function App(): React.ReactElement {
               data-testid="pb-topbar-import-btn"
               onClick={() => runWithDraftGuard(() => setShowImportModal(true))}
               style={{
-                minHeight: "30px",
-                padding: "4px 10px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-text)",
+                minHeight: "32px",
+                padding: "4px 12px",
+                borderRadius: "7px",
+                border: "1px solid var(--pb-accent)",
+                background: "var(--pb-ai-bg)",
+                color: "var(--pb-accent)",
+                fontWeight: 600,
                 cursor: "pointer",
               }}
             >
@@ -1228,7 +1229,7 @@ export function App(): React.ReactElement {
 
         {currentPaper && (
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <form onSubmit={handlePageJumpSubmit} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <form onSubmit={handlePageJumpSubmit} className="pb-control-group" style={{ padding: "2px 8px 2px 3px", gap: "5px" }}>
               <label htmlFor="pb-page-input" className="pb-sr-only">
                 页码跳转
               </label>
@@ -1245,22 +1246,23 @@ export function App(): React.ReactElement {
                   if (inlineNavError) setInlineNavError(null);
                 }}
                 style={{
-                  width: "46px",
-                  minHeight: "30px",
-                  padding: "3px 6px",
+                  width: "44px",
+                  minHeight: "28px",
+                  padding: "2px 4px",
                   textAlign: "center",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border)",
+                  borderRadius: "6px",
+                  border: "1px solid var(--pb-border-light)",
                   background: "var(--pb-surface)",
                   color: "var(--pb-text)",
+                  fontWeight: 600,
                 }}
               />
-              <span data-testid="pb-page-total" style={{ fontSize: "0.82rem", color: "var(--pb-text-muted)" }}>
-                / {currentPaper.page_count}
+              <span data-testid="pb-page-total" style={{ fontSize: "0.8rem", color: "var(--pb-text-muted)", fontWeight: 500 }}>
+                / {currentPaper.page_count} 页
               </span>
             </form>
 
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+            <div className="pb-control-group">
               <button
                 type="button"
                 aria-label="缩小页面"
@@ -1271,12 +1273,13 @@ export function App(): React.ReactElement {
                   readerRef.current.applyZoom(Math.max(0.5, Number((cur - 0.25).toFixed(2))));
                 }}
                 style={{
-                  minHeight: "30px",
-                  minWidth: "30px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "28px",
+                  minWidth: "28px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "transparent",
                   color: "var(--pb-text)",
+                  fontWeight: 600,
                   cursor: "pointer",
                 }}
               >
@@ -1296,12 +1299,13 @@ export function App(): React.ReactElement {
                   else readerRef.current?.applyZoom(Number(val) / 100);
                 }}
                 style={{
-                  minHeight: "30px",
-                  padding: "3px 6px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border)",
+                  minHeight: "28px",
+                  padding: "2px 6px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--pb-border-light)",
                   background: "var(--pb-surface)",
                   color: "var(--pb-text)",
+                  fontSize: "0.8rem",
                 }}
               >
                 <option value="50">50%</option>
@@ -1326,12 +1330,13 @@ export function App(): React.ReactElement {
                   readerRef.current.applyZoom(Math.min(3.0, Number((cur + 0.25).toFixed(2))));
                 }}
                 style={{
-                  minHeight: "30px",
-                  minWidth: "30px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "28px",
+                  minWidth: "28px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "transparent",
                   color: "var(--pb-text)",
+                  fontWeight: 600,
                   cursor: "pointer",
                 }}
               >
@@ -1344,7 +1349,8 @@ export function App(): React.ReactElement {
                 e.preventDefault();
                 void executeSearch();
               }}
-              style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+              className="pb-control-group"
+              style={{ gap: "4px", padding: "2px 3px" }}
             >
               <label htmlFor="pb-search-input" className="pb-sr-only">
                 搜索论文全文
@@ -1359,13 +1365,14 @@ export function App(): React.ReactElement {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{
-                  width: breakpoint === "narrow" ? "115px" : "155px",
-                  minHeight: "30px",
-                  padding: "3px 8px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border)",
+                  width: breakpoint === "narrow" ? "115px" : "165px",
+                  minHeight: "28px",
+                  padding: "2px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--pb-border-light)",
                   background: "var(--pb-surface)",
                   color: "var(--pb-text)",
+                  fontSize: "0.82rem",
                 }}
               />
               <button
@@ -1373,13 +1380,16 @@ export function App(): React.ReactElement {
                 data-testid="pb-search-submit"
                 onClick={() => void executeSearch()}
                 style={{
-                  minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
+                  minHeight: "28px",
+                  padding: "2px 10px",
+                  borderRadius: "6px",
+                  border: "none",
                   background: "var(--pb-surface)",
                   color: "var(--pb-text)",
+                  fontWeight: 500,
+                  fontSize: "0.82rem",
                   cursor: "pointer",
+                  boxShadow: "var(--pb-shadow-sm)",
                 }}
               >
                 搜索
@@ -1427,17 +1437,47 @@ export function App(): React.ReactElement {
         )}
 
         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          {providerSettings && breakpoint === "wide" && (
+            <span
+              data-testid="pb-topbar-model-badge"
+              style={{
+                fontSize: "0.74rem",
+                padding: "3px 8px",
+                borderRadius: "999px",
+                border: "1px solid var(--pb-border-subtle)",
+                background: providerSettings.configured
+                  ? providerSettings.is_cloud
+                    ? "var(--pb-success-bg)"
+                    : "var(--pb-surface-subtle)"
+                  : "var(--pb-warn-bg)",
+                color: providerSettings.configured
+                  ? providerSettings.is_cloud
+                    ? "var(--pb-success)"
+                    : "var(--pb-text-muted)"
+                  : "var(--pb-warn)",
+                fontWeight: 600,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {!providerSettings.configured
+                ? "未配置模型"
+                : providerSettings.is_cloud
+                  ? `● ${providerSettings.model ?? providerSettings.name}`
+                  : "演示模式"}
+            </span>
+          )}
           <button
             type="button"
             data-testid="pb-settings-btn"
             onClick={() => setShowSettingsModal(true)}
             style={{
-              minHeight: "30px",
-              padding: "4px 10px",
-              borderRadius: "5px",
+              minHeight: "32px",
+              padding: "4px 11px",
+              borderRadius: "7px",
               border: "1px solid var(--pb-border-light)",
               background: "var(--pb-surface)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -1664,12 +1704,13 @@ export function App(): React.ReactElement {
                 onClick={() => setRightTab("qa")}
                 style={{
                   flex: 1,
-                  minHeight: "36px",
+                  minHeight: "38px",
                   border: "none",
                   borderBottom: rightTab === "qa" ? "2px solid var(--pb-accent)" : "2px solid transparent",
-                  background: rightTab === "qa" ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
-                  color: rightTab === "qa" ? "var(--pb-accent)" : "var(--pb-text)",
-                  fontWeight: rightTab === "qa" ? 600 : 400,
+                  background: rightTab === "qa" ? "var(--pb-surface)" : "transparent",
+                  color: rightTab === "qa" ? "var(--pb-accent)" : "var(--pb-text-muted)",
+                  fontWeight: rightTab === "qa" ? 600 : 500,
+                  fontSize: "0.84rem",
                   cursor: "pointer",
                 }}
               >
@@ -1682,13 +1723,14 @@ export function App(): React.ReactElement {
                 onClick={() => setRightTab("translate")}
                 style={{
                   flex: 1,
-                  minHeight: "36px",
+                  minHeight: "38px",
                   border: "none",
                   borderBottom:
                     rightTab === "translate" ? "2px solid var(--pb-accent)" : "2px solid transparent",
-                  background: rightTab === "translate" ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
-                  color: rightTab === "translate" ? "var(--pb-accent)" : "var(--pb-text)",
-                  fontWeight: rightTab === "translate" ? 600 : 400,
+                  background: rightTab === "translate" ? "var(--pb-surface)" : "transparent",
+                  color: rightTab === "translate" ? "var(--pb-accent)" : "var(--pb-text-muted)",
+                  fontWeight: rightTab === "translate" ? 600 : 500,
+                  fontSize: "0.84rem",
                   cursor: "pointer",
                 }}
               >
@@ -1767,6 +1809,10 @@ export function App(): React.ReactElement {
                   }}
                   onSaveAnswerAsNote={(ans) => void handleSaveAnswerAsNote(ans)}
                   onSaveTranslationAsNote={(tr) => void handleSaveTranslationAsNote(tr)}
+                  onPickStarterQuestion={(q) => {
+                    setAskDraft(q);
+                    askInputRef.current?.focus();
+                  }}
                 />
               </div>
 

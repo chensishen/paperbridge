@@ -10,7 +10,14 @@ interface AnswerPanelProps {
   onJumpToPage: (page: number, bboxes: number[][], quote: string, triggerEl: HTMLElement) => void;
   onSaveAnswerAsNote: (answer: AnswerItem) => void;
   onSaveTranslationAsNote: (tr: SelectionTranslationItem) => void;
+  onPickStarterQuestion?: (q: string) => void;
 }
+
+const STARTER_QUESTIONS = [
+  "总结本节的核心观点与主要贡献",
+  "这一部分提出了什么方法或关键设计？",
+  "文中给出了哪些关键实验结果或局限性？",
+];
 
 export function AnswerPanel({
   answers,
@@ -20,6 +27,7 @@ export function AnswerPanel({
   onJumpToPage,
   onSaveAnswerAsNote,
   onSaveTranslationAsNote,
+  onPickStarterQuestion,
 }: AnswerPanelProps): React.ReactElement {
   const isEmpty = answers.length === 0 && selectionTranslations.length === 0;
 
@@ -28,21 +36,44 @@ export function AnswerPanel({
       <div
         data-testid="pb-assistant-empty"
         style={{
-          padding: "16px 12px",
-          borderRadius: "8px",
-          border: "1px dashed var(--pb-border-light)",
+          padding: "16px 14px",
+          borderRadius: "10px",
+          border: "1px solid var(--pb-border-subtle)",
           background: "var(--pb-surface-subtle)",
           fontSize: "0.84rem",
           lineHeight: 1.6,
           color: "var(--pb-text-muted)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "12px",
         }}
       >
-        <p style={{ margin: "0 0 6px", fontWeight: 600, color: "var(--pb-text)" }}>
-          围绕原文的可核验 AI 助手
-        </p>
-        <p style={{ margin: 0 }}>
-          在 PDF 中选中文本，或直接选择“当前章节 / 全文”范围在下方提问。每条回答都会标明提交范围并附后端逐字核验的原文证据与页码。
-        </p>
+        <div>
+          <p style={{ margin: "0 0 6px", fontWeight: 600, fontSize: "0.9rem", color: "var(--pb-text)" }}>
+            围绕原文的可核验 AI 助手
+          </p>
+          <p style={{ margin: 0, fontSize: "0.81rem" }}>
+            在左侧 PDF 中划选句子即可一键解释或翻译，也可以直接按“当前章节 / 全文”提问。所有依据均经后端逐字核验并标注页码。
+          </p>
+        </div>
+
+        {onPickStarterQuestion && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--pb-text-muted)" }}>
+              试试快捷提问：
+            </span>
+            {STARTER_QUESTIONS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="pb-starter-chip"
+                onClick={() => onPickStarterQuestion(q)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -179,13 +210,14 @@ export function AnswerPanel({
             data-testid={`pb-answer-card-${ans.id}`}
             data-support-status={ans.support_status}
             style={{
-              border: "1px solid var(--pb-border-light)",
-              borderRadius: "8px",
-              padding: "10px 12px",
+              border: "1px solid var(--pb-border-subtle)",
+              borderRadius: "10px",
+              padding: "12px",
               background: "var(--pb-surface)",
+              boxShadow: "var(--pb-shadow-sm)",
               display: "flex",
               flexDirection: "column",
-              gap: "8px",
+              gap: "9px",
             }}
           >
             {/* Scope + Metadata badges */}

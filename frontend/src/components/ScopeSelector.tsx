@@ -40,74 +40,28 @@ export function ScopeSelector({
     <div
       data-testid="pb-scope-controls"
       style={{
-        padding: "10px 12px",
-        borderBottom: "1px solid var(--pb-border-light)",
+        padding: "12px",
+        borderBottom: "1px solid var(--pb-border-subtle)",
         background: "var(--pb-surface)",
         display: "flex",
         flexDirection: "column",
-        gap: "8px",
+        gap: "10px",
         flexShrink: 0,
       }}
     >
-      {/* Row 1: Explain level (入门/学术) + Answer language (简体中文/English) (§9.7) */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-        <div role="group" aria-label="解释级别" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-          <span style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)" }}>解释级别</span>
-          {(["intro", "academic"] as ExplainLevel[]).map((lvl) => {
-            const active = explainLevel === lvl;
-            return (
-              <button
-                key={lvl}
-                type="button"
-                data-testid={`pb-level-${lvl}`}
-                aria-pressed={active}
-                onClick={() => onChangeExplainLevel(lvl)}
-                style={{
-                  minHeight: "28px",
-                  padding: "2px 9px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border)",
-                  background: active ? "var(--pb-accent)" : "var(--pb-surface)",
-                  color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
-                  fontWeight: active ? 600 : 400,
-                  fontSize: "0.78rem",
-                  cursor: "pointer",
-                }}
-              >
-                {lvl === "intro" ? "入门" : "学术"}
-              </button>
-            );
-          })}
-        </div>
-
-        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-          <label htmlFor="pb-answer-lang" style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)" }}>
-            回答语言
-          </label>
-          <select
-            id="pb-answer-lang"
-            data-testid="pb-answer-lang-select"
-            value={answerLanguage}
-            onChange={(e) => onChangeAnswerLanguage(e.target.value as AnswerLanguage)}
-            style={{
-              minHeight: "28px",
-              padding: "2px 6px",
-              borderRadius: "5px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
-              color: "var(--pb-text)",
-              fontSize: "0.78rem",
-            }}
-          >
-            <option value="zh">简体中文</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Row 2: Scope Radio Group (disabled items remain focusable with aria-disabled=true & visible reason, §9.7 T-58) */}
-      <div role="radiogroup" aria-label="问答范围选择" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+      {/* Row 1: Scope Segmented Control — primary mental model (disabled items remain focusable with aria-disabled=true & visible reason, §9.7 T-58) */}
+      <div role="radiogroup" aria-label="问答范围选择" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(3, 1fr)",
+            gap: "4px",
+            padding: "3px",
+            borderRadius: "8px",
+            background: "var(--pb-surface-subtle)",
+            border: "1px solid var(--pb-border-subtle)",
+          }}
+        >
           {options.map((opt) => {
             const info = scopes?.[opt.key];
             const available = info ? info.available : opt.key !== "selection";
@@ -126,25 +80,43 @@ export function ScopeSelector({
                 }}
                 style={{
                   minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "5px",
-                  border: checked ? "2px solid var(--pb-accent)" : "1px solid var(--pb-border-light)",
-                  background: !available
-                    ? "var(--pb-surface-subtle)"
+                  padding: "4px 6px",
+                  borderRadius: "6px",
+                  border: checked ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                  background: checked ? "var(--pb-surface)" : "transparent",
+                  color: !available
+                    ? "var(--pb-text-muted)"
                     : checked
-                      ? "var(--pb-ai-bg)"
-                      : "var(--pb-surface)",
-                  color: !available ? "var(--pb-text-muted)" : "var(--pb-text)",
-                  fontWeight: checked ? 600 : 400,
+                      ? "var(--pb-accent)"
+                      : "var(--pb-text)",
+                  fontWeight: checked ? 600 : 500,
                   fontSize: "0.8rem",
+                  boxShadow: checked ? "var(--pb-shadow-sm)" : "none",
                   cursor: available ? "pointer" : "not-allowed",
-                  opacity: available ? 1 : 0.78,
+                  opacity: available ? 1 : 0.72,
                 }}
               >
                 {opt.title}
               </button>
             );
           })}
+        </div>
+
+        {/* Active context summary chip */}
+        <div
+          data-testid="pb-scope-preview"
+          style={{
+            fontSize: "0.78rem",
+            padding: "6px 9px",
+            borderRadius: "6px",
+            background: "var(--pb-ai-bg)",
+            border: "1px solid var(--pb-border-subtle)",
+            color: "var(--pb-text)",
+            lineHeight: 1.4,
+          }}
+        >
+          <span style={{ color: "var(--pb-text-muted)", fontWeight: 500 }}>本次范围：</span>
+          <strong>{previewText}</strong>
         </div>
 
         {/* Permanently visible disable reasons for unavailable scopes (§9.7, T-58) */}
@@ -155,23 +127,87 @@ export function ScopeSelector({
               <div
                 key={`reason-${opt.key}`}
                 data-testid={`pb-scope-reason-${opt.key}`}
-                style={{ fontSize: "0.75rem", color: "var(--pb-text-muted)" }}
+                style={{ fontSize: "0.75rem", color: "var(--pb-text-muted)", paddingLeft: "2px" }}
               >
-                {opt.title}不可用：{scopes[opt.key].reason}
+                • {opt.title}不可用：{scopes[opt.key].reason}
               </div>
             ))}
+      </div>
 
-        <div
-          data-testid="pb-scope-preview"
-          style={{
-            fontSize: "0.78rem",
-            padding: "4px 8px",
-            borderRadius: "4px",
-            background: "var(--pb-surface-subtle)",
-            color: "var(--pb-text)",
-          }}
-        >
-          本次范围：{previewText}
+      {/* Row 2: Compact Explain Level + Answer Language bar (§9.7) */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          flexWrap: "wrap",
+          paddingTop: "4px",
+          borderTop: "1px solid var(--pb-border-subtle)",
+        }}
+      >
+        <div role="group" aria-label="解释级别" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+          <span style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)" }}>解释级别</span>
+          <div
+            style={{
+              display: "inline-flex",
+              padding: "2px",
+              borderRadius: "6px",
+              background: "var(--pb-surface-subtle)",
+              border: "1px solid var(--pb-border-subtle)",
+              gap: "2px",
+            }}
+          >
+            {(["intro", "academic"] as ExplainLevel[]).map((lvl) => {
+              const active = explainLevel === lvl;
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  data-testid={`pb-level-${lvl}`}
+                  aria-pressed={active}
+                  onClick={() => onChangeExplainLevel(lvl)}
+                  style={{
+                    minHeight: "26px",
+                    padding: "2px 9px",
+                    borderRadius: "5px",
+                    border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                    background: active ? "var(--pb-accent)" : "transparent",
+                    color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                    fontWeight: active ? 600 : 400,
+                    fontSize: "0.76rem",
+                    cursor: "pointer",
+                  }}
+                >
+                  {lvl === "intro" ? "入门" : "学术"}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+          <label htmlFor="pb-answer-lang" style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)" }}>
+            回答语言
+          </label>
+          <select
+            id="pb-answer-lang"
+            data-testid="pb-answer-lang-select"
+            value={answerLanguage}
+            onChange={(e) => onChangeAnswerLanguage(e.target.value as AnswerLanguage)}
+            style={{
+              minHeight: "28px",
+              padding: "2px 8px",
+              borderRadius: "6px",
+              border: "1px solid var(--pb-border-light)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              fontSize: "0.78rem",
+            }}
+          >
+            <option value="zh">简体中文</option>
+            <option value="en">English</option>
+          </select>
         </div>
       </div>
 
@@ -181,8 +217,8 @@ export function ScopeSelector({
           data-testid="pb-provider-unconfigured"
           style={{
             fontSize: "0.8rem",
-            padding: "6px 8px",
-            borderRadius: "5px",
+            padding: "7px 10px",
+            borderRadius: "6px",
             background: "var(--pb-warn-bg)",
             color: "var(--pb-warn)",
             border: "1px solid var(--pb-warn)",

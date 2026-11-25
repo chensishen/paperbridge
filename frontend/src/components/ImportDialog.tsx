@@ -83,16 +83,37 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
         if (f) void handleFile(f);
       }}
       style={{
-        border: `2px dashed ${dragging ? "var(--pb-accent)" : "var(--pb-border)"}`,
-        borderRadius: "10px",
-        padding: "36px 24px",
-        background: "var(--pb-surface)",
+        border: `2px dashed ${dragging ? "var(--pb-accent)" : "var(--pb-border-light)"}`,
+        borderRadius: "14px",
+        padding: inline ? "40px 28px 32px" : "32px 24px",
+        background: dragging ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+        boxShadow: "var(--pb-shadow-md)",
         textAlign: "center",
       }}
     >
-      <h2 style={{ fontSize: "1.25rem", marginTop: 0 }}>导入英文论文 PDF</h2>
-      <p style={{ color: "var(--pb-text-muted)", marginBottom: "18px" }}>
-        拖拽文本型 PDF 到此处，或点击按钮选择本地文件（≤ 20 MB，≤ 200 页，默认不上传任何内容）。
+      <div
+        aria-hidden="true"
+        style={{
+          width: "48px",
+          height: "48px",
+          margin: "0 auto 14px",
+          borderRadius: "12px",
+          background: "var(--pb-ai-bg)",
+          color: "var(--pb-accent)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: "1.45rem",
+          fontWeight: 700,
+        }}
+      >
+        📄
+      </div>
+      <h2 style={{ fontSize: "1.32rem", margin: "0 0 8px", letterSpacing: "-0.01em" }}>
+        导入英文论文 PDF
+      </h2>
+      <p style={{ color: "var(--pb-text-muted)", margin: "0 auto 20px", maxWidth: "440px", lineHeight: 1.6, fontSize: "0.9rem" }}>
+        拖拽文本型 PDF 到此处，或点击按钮选择本地文件。所有解析与索引均在本地完成（≤ 20 MB，≤ 200 页）。
       </p>
 
       {activeJob ? (
@@ -222,7 +243,60 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
   );
 
   if (inline) {
-    return <section aria-label="导入论文区域">{content}</section>;
+    return (
+      <section aria-label="导入论文区域" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+        {content}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+            gap: "12px",
+          }}
+        >
+          {[
+            { step: "1", title: "本地解析目录与索引", desc: "自动提取章节大纲与段落边界，支持毫秒级全文搜索。" },
+            { step: "2", title: "划词解释 · 双语对照", desc: "选中英文即可入门/学术解读、翻译或按章节中英对照阅读。" },
+            { step: "3", title: "可核验依据与笔记", desc: "AI 回答限定范围并逐字校验原文，一键回跳页码并导出 Markdown。" },
+          ].map((item) => (
+            <div
+              key={item.step}
+              style={{
+                padding: "14px 16px",
+                borderRadius: "10px",
+                background: "var(--pb-surface)",
+                border: "1px solid var(--pb-border-subtle)",
+                boxShadow: "var(--pb-shadow-sm)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: "22px",
+                    height: "22px",
+                    borderRadius: "999px",
+                    background: "var(--pb-ai-bg)",
+                    color: "var(--pb-accent)",
+                    fontWeight: 700,
+                    fontSize: "0.78rem",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {item.step}
+                </span>
+                <strong style={{ fontSize: "0.88rem", color: "var(--pb-text)" }}>{item.title}</strong>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.55, color: "var(--pb-text-muted)" }}>
+                {item.desc}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
   }
 
   return (

@@ -151,6 +151,7 @@ export function TranslationPanel({
         const { job_id } = await translateChapterApi(paperId, chId, force);
         const job = await getJob(job_id);
         setActiveJob(job);
+        if (job.status === "succeeded") await refreshTranslations();
       };
       await withCloudConsent(
         preview.scope_label,
@@ -200,6 +201,7 @@ export function TranslationPanel({
         const { job_id } = await translateParagraphApi(paperId, item.paragraph_id);
         const job = await getJob(job_id);
         setActiveJob(job);
+        if (job.status === "succeeded") await refreshTranslations();
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : "重译该段失败。");
       }
@@ -828,13 +830,12 @@ export function TranslationPanel({
                   </div>
                 </div>
 
-                {/* Paired EN / ZH interactive blocks */}
+                {/* Stacked full-width EN / ZH interactive blocks for comfortable reading */}
                 <div
                   style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: "8px",
-                    alignItems: "start",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
                   }}
                 >
                   <div
@@ -855,20 +856,33 @@ export function TranslationPanel({
                       }
                     }}
                     style={{
-                      padding: "6px 7px",
-                      borderRadius: "5px",
+                      padding: "7px 10px",
+                      borderRadius: "6px",
                       border: isSynced
                         ? "1px solid var(--pb-accent)"
-                        : "1px solid var(--pb-border-light)",
-                      background: "var(--pb-surface)",
+                        : "1px solid var(--pb-border-subtle)",
+                      background: "var(--pb-surface-subtle)",
                       fontFamily: "var(--pb-font-serif)",
-                      fontSize: "0.76rem",
-                      lineHeight: 1.5,
+                      fontSize: "0.8rem",
+                      lineHeight: 1.55,
                       color: "var(--pb-text)",
                       cursor: "pointer",
                       wordBreak: "break-word",
                     }}
                   >
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        fontFamily: "var(--pb-font-sans)",
+                        fontSize: "0.68rem",
+                        fontWeight: 600,
+                        color: "var(--pb-text-muted)",
+                        marginBottom: "3px",
+                        letterSpacing: "0.03em",
+                      }}
+                    >
+                      EN 原文
+                    </div>
                     {item.source_text}
                   </div>
 
@@ -889,19 +903,31 @@ export function TranslationPanel({
                       }
                     }}
                     style={{
-                      padding: "6px 7px",
-                      borderRadius: "5px",
+                      padding: "8px 10px",
+                      borderRadius: "6px",
                       border: isSynced
                         ? "1px solid var(--pb-accent)"
-                        : "1px solid var(--pb-border-light)",
-                      background: tr ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
-                      fontSize: "0.78rem",
-                      lineHeight: 1.55,
+                        : "1px solid var(--pb-border-subtle)",
+                      borderLeft: tr ? "3px solid var(--pb-accent)" : "3px solid var(--pb-border-light)",
+                      background: "var(--pb-surface)",
+                      fontSize: "0.84rem",
+                      lineHeight: 1.65,
                       color: tr ? "var(--pb-text)" : "var(--pb-text-muted)",
                       cursor: "pointer",
                       wordBreak: "break-word",
                     }}
                   >
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        fontSize: "0.68rem",
+                        fontWeight: 600,
+                        color: tr ? "var(--pb-accent)" : "var(--pb-text-muted)",
+                        marginBottom: "3px",
+                      }}
+                    >
+                      {tr ? "ZH 译文" : "待翻译（显示原文）"}
+                    </div>
                     {tr ? tr.text : item.source_text}
                   </div>
                 </div>

@@ -65,13 +65,14 @@ export function Sidebar({
 
   const tabBtnStyle = (active: boolean): React.CSSProperties => ({
     flex: 1,
-    minHeight: "36px",
+    minHeight: "38px",
     padding: "6px 8px",
     border: "none",
     borderBottom: active ? "2px solid var(--pb-accent)" : "2px solid transparent",
-    background: active ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
-    color: active ? "var(--pb-accent)" : "var(--pb-text)",
-    fontWeight: active ? 600 : 400,
+    background: active ? "var(--pb-surface)" : "transparent",
+    color: active ? "var(--pb-accent)" : "var(--pb-text-muted)",
+    fontWeight: active ? 600 : 500,
+    fontSize: "0.84rem",
     cursor: "pointer",
   });
 
@@ -185,13 +186,15 @@ export function Sidebar({
                       justifyContent: "space-between",
                       gap: "6px",
                       minHeight: "32px",
-                      padding: "5px 8px",
-                      paddingLeft: `${8 + (ch.level - 1) * 14}px`,
-                      borderRadius: "5px",
-                      border: isActive ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                      padding: "6px 8px",
+                      paddingLeft: `${10 + (ch.level - 1) * 14}px`,
+                      borderRadius: "6px",
+                      border: "none",
+                      borderLeft: isActive ? "3px solid var(--pb-accent)" : "3px solid transparent",
                       background: isActive ? "var(--pb-ai-bg)" : "transparent",
-                      color: "var(--pb-text)",
+                      color: isActive ? "var(--pb-accent)" : "var(--pb-text)",
                       fontWeight: isActive ? 600 : 400,
+                      fontSize: ch.level === 1 ? "0.84rem" : "0.8rem",
                       cursor: "pointer",
                     }}
                   >

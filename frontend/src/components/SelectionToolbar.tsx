@@ -63,16 +63,25 @@ export function SelectionToolbar({
     left = Math.max(12, Math.min(window.innerWidth - 310, rect.left));
   }
 
-  const btnStyle = (disabled: boolean): React.CSSProperties => ({
-    minHeight: "30px",
-    minWidth: "54px",
-    padding: "4px 10px",
-    borderRadius: "5px",
-    border: "1px solid var(--pb-border-light)",
-    background: disabled ? "var(--pb-surface-subtle)" : "var(--pb-surface)",
-    color: disabled ? "var(--pb-text-muted)" : "var(--pb-text)",
+  const btnStyle = (disabled: boolean, primary = false): React.CSSProperties => ({
+    minHeight: "32px",
+    minWidth: "56px",
+    padding: "4px 11px",
+    borderRadius: "7px",
+    border: primary && !disabled ? "1px solid var(--pb-accent)" : "1px solid var(--pb-border-light)",
+    background: disabled
+      ? "var(--pb-surface-subtle)"
+      : primary
+        ? "var(--pb-accent)"
+        : "var(--pb-surface)",
+    color: disabled
+      ? "var(--pb-text-muted)"
+      : primary
+        ? "var(--pb-accent-contrast)"
+        : "var(--pb-text)",
     cursor: disabled ? "not-allowed" : "pointer",
-    fontWeight: 500,
+    fontWeight: primary ? 600 : 500,
+    fontSize: "0.82rem",
   });
 
   return (
@@ -88,11 +97,11 @@ export function SelectionToolbar({
         left: `${left}px`,
         zIndex: 900,
         background: "var(--pb-surface)",
-        border: "1px solid var(--pb-border)",
-        borderRadius: "8px",
-        boxShadow: "0 6px 20px rgba(0, 0, 0, 0.16)",
-        padding: "6px 8px",
-        maxWidth: "min(360px, calc(100vw - 24px))",
+        border: "1px solid var(--pb-border-light)",
+        borderRadius: "10px",
+        boxShadow: "var(--pb-shadow-md)",
+        padding: "7px 9px",
+        maxWidth: "min(380px, calc(100vw - 24px))",
       }}
     >
       <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
@@ -102,7 +111,7 @@ export function SelectionToolbar({
           onClick={() => {
             if (!unresolved && !selection.resolving) onAction("explain");
           }}
-          style={btnStyle(unresolved || selection.resolving)}
+          style={btnStyle(unresolved || selection.resolving, true)}
         >
           解释
         </button>
