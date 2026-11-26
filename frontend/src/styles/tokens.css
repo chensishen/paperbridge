@@ -262,6 +262,19 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
   z-index: 1;
 }
 
+.pb-mark-highlight {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.34);
+  border-bottom: 2px solid rgba(202, 138, 4, 0.7);
+  border-radius: 2px;
+  cursor: pointer;
+  z-index: 4;
+}
+
+.pb-mark-highlight:hover {
+  background: rgba(250, 204, 21, 0.54);
+}
+
 .pb-para-focus-ring {
   position: absolute;
   pointer-events: none;

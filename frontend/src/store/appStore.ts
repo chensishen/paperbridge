@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { AnchorObject, SearchHit } from "../api/client";
+import { SelectionUnit, SelectionUnitCandidates } from "../utils/selectionSnap";
 
 export type LeftTab = "toc" | "search" | "notes";
 export type RightTab = "qa" | "translate";
@@ -34,6 +35,8 @@ export interface SelectionState {
   resolving: boolean;
   anchor: AnchorObject | null;
   error: string | null;
+  unit?: SelectionUnit;
+  unitCandidates?: SelectionUnitCandidates;
 }
 
 const LAYOUT_KEY = "pb:layout";

@@ -11,7 +11,8 @@ import React, {
 import { GlobalWorkerOptions, getDocument, PDFDocumentProxy, TextLayer } from "pdfjs-dist";
 import {
   AnchorObject,
-   fetchAllParagraphs,
+  fetchAllParagraphs,
+  NoteItem,
   PaperSummary,
   ParagraphItem,
   ReadingSession,
@@ -19,6 +20,13 @@ import {
   saveReadingSessionApi,
 } from "../api/client";
 import { useAppStore } from "../store/appStore";
+import {
+  computeSelectionUnits,
+  findQuoteRectsInTextLayer,
+  PageRelativeRect,
+  SelectionUnit,
+  SelectionUnitCandidates,
+} from "../utils/selectionSnap";
 
 GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 
@@ -41,6 +49,9 @@ interface ReaderProps {
   paper: PaperSummary;
   initialSession: ReadingSession | null;
   paragraphs: ParagraphItem[];
+  notes: NoteItem[];
+  onClickMark: (note: NoteItem, rect: { top: number; left: number; bottom: number }) => void;
+  onDismissMark: () => void;
   onOpenImport: () => void;
   onNetworkError: () => void;
   onNetworkRecovered: () => void;
@@ -61,6 +72,8 @@ interface PdfPageCanvasProps {
   forceFailRender: boolean;
   onRetryRender: (pageNumber: number) => void;
   pageParagraphs: ParagraphItem[];
+  pageMarks: NoteItem[];
+  onClickMark: (note: NoteItem, rect: { top: number; left: number; bottom: number }) => void;
   focusedParaId: string | null;
   onFocusPara: (paraId: string) => void;
   onActivatePara: (para: ParagraphItem) => void;
@@ -83,15 +96,20 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
   forceFailRender,
   onRetryRender,
   pageParagraphs,
+  pageMarks,
+  onClickMark,
   focusedParaId,
   onFocusPara,
   onActivatePara,
   activeHighlight,
   pinnedBboxes,
 }: PdfPageCanvasProps): React.ReactElement {
+  const pageElRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [renderFailed, setRenderFailed] = useState(false);
+  const [textLayerVersion, setTextLayerVersion] = useState(0);
+  const [markRects, setMarkRects] = useState<Array<{ note: NoteItem; rects: PageRelativeRect[] }>>([]);
 
   const widthPx = Math.round(baseWidth * scale);
   const heightPx = Math.round(baseHeight * scale);
@@ -147,6 +165,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         });
         await textLayerInstance.render();
         if (cancelled) return;
+        setTextLayerVersion((v) => v + 1);
 
         // Apply span-level highlight when activeHighlight quote matches spans on this page (§9.2)
         if (activeHighlight && activeHighlight.page === pageNumber && activeHighlight.quote) {
@@ -191,10 +210,41 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
     };
   }, [pdfDoc, pageNumber, scale, isNearViewport, forceFailRender, activeHighlight]);
 
+  // Compute exact highlight rectangles for user marks on this page (word / sentence / paragraph)
+  useEffect(() => {
+    if (!isNearViewport || pageMarks.length === 0) {
+      setMarkRects([]);
+      return;
+    }
+    const textContainer = textLayerRef.current;
+    const pageEl = pageElRef.current;
+    const computed: Array<{ note: NoteItem; rects: PageRelativeRect[] }> = [];
+    for (const note of pageMarks) {
+      if (!note.anchor_valid) continue;
+      let rects: PageRelativeRect[] = [];
+      if (textContainer && pageEl) {
+        rects = findQuoteRectsInTextLayer(textContainer, pageEl, note.quote);
+      }
+      if (!rects.length && note.relocated_bboxes.length > 0) {
+        rects = note.relocated_bboxes.map((bb) => ({
+          left: bb[0] * scale,
+          top: bb[1] * scale,
+          width: Math.max(6, (bb[2] - bb[0]) * scale),
+          height: Math.max(6, (bb[3] - bb[1]) * scale),
+        }));
+      }
+      if (rects.length > 0) {
+        computed.push({ note, rects });
+      }
+    }
+    setMarkRects(computed);
+  }, [isNearViewport, pageMarks, scale, textLayerVersion]);
+
   const pageHighlight = activeHighlight && activeHighlight.page === pageNumber ? activeHighlight : null;
 
   return (
     <div
+      ref={pageElRef}
       role="region"
       aria-label={`第 ${pageNumber} 页`}
       data-page={pageNumber}
@@ -299,31 +349,41 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
             />
           ))}
 
-          {/* Formula subtle indicator badge on formula paragraphs (§9.2) */}
-          {pageParagraphs
-            .filter((p) => p.has_formula && p.bboxes.length > 0)
-            .map((p) => (
-              <span
-                key={`fbadge-${p.id}`}
-                data-testid="pb-page-formula-badge"
-                title="包含公式"
-                style={{
-                  position: "absolute",
-                  left: `${Math.max(2, p.bboxes[0][0] * scale - 22)}px`,
-                  top: `${p.bboxes[0][1] * scale}px`,
-                  fontSize: "10px",
-                  padding: "1px 3px",
-                  borderRadius: "3px",
-                  background: "var(--pb-warn-bg)",
-                  color: "var(--pb-warn)",
-                  border: "1px solid var(--pb-warn)",
-                  pointerEvents: "none",
-                  zIndex: 3,
+          {/* User-created mark highlights (clickable to view mark details; zero automatic badges on paper) */}
+          {markRects.map(({ note, rects }) =>
+            rects.map((r, idx) => (
+              <div
+                key={`mark-${note.id}-${idx}`}
+                role="button"
+                tabIndex={idx === 0 ? 0 : -1}
+                data-testid={idx === 0 ? `pb-mark-highlight-${note.id}` : undefined}
+                data-mark-id={note.id}
+                aria-label={`查看标记：${note.quote.slice(0, 36)}`}
+                className="pb-mark-highlight"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const sel = window.getSelection();
+                  if (sel && !sel.isCollapsed) return;
+                  const box = e.currentTarget.getBoundingClientRect();
+                  onClickMark(note, { top: box.top, left: box.left, bottom: box.bottom });
                 }}
-              >
-                ∑
-              </span>
-            ))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const box = e.currentTarget.getBoundingClientRect();
+                    onClickMark(note, { top: box.top, left: box.left, bottom: box.bottom });
+                  }
+                }}
+                style={{
+                  left: `${r.left}px`,
+                  top: `${r.top}px`,
+                  width: `${Math.max(4, r.width)}px`,
+                  height: `${Math.max(4, r.height)}px`,
+                }}
+              />
+            ))
+          )}
 
           {/* Keyboard-focusable paragraph overlays for J/K/Enter flow (§9.5, T-45) */}
           {pageParagraphs.map((p) => {
@@ -381,7 +441,17 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
 });
 
 export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
-  { paper, initialSession, paragraphs, onOpenImport, onNetworkError, onNetworkRecovered },
+  {
+    paper,
+    initialSession,
+    paragraphs,
+    notes,
+    onClickMark,
+    onDismissMark,
+    onOpenImport,
+    onNetworkError,
+    onNetworkRecovered,
+  },
   ref
 ): React.ReactElement {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -794,7 +864,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     clearReturnPosition,
   ]);
 
-  // Group paragraphs by page for O(1) lookup
+  // Group paragraphs and user marks by page for O(1) lookup
   const paragraphsByPage = useMemo(() => {
     const map = new Map<number, ParagraphItem[]>();
     for (const p of paragraphs) {
@@ -805,13 +875,26 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     return map;
   }, [paragraphs]);
 
+  const notesByPage = useMemo(() => {
+    const map = new Map<number, NoteItem[]>();
+    for (const n of notes) {
+      if (!n.anchor_valid) continue;
+      const list = map.get(n.page);
+      if (list) list.push(n);
+      else map.set(n.page, [n]);
+    }
+    return map;
+  }, [notes]);
+
   const resolveAndOpenToolbar = useCallback(
     async (
       page: number,
       text: string,
       prefix: string,
       suffix: string,
-      rect: { top: number; left: number; bottom: number } | null
+      rect: { top: number; left: number; bottom: number } | null,
+      unit?: SelectionUnit,
+      unitCandidates?: SelectionUnitCandidates
     ) => {
       setSelection({
         text,
@@ -820,6 +903,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         resolving: true,
         anchor: null,
         error: null,
+        unit,
+        unitCandidates,
       });
       try {
         const anchor: AnchorObject = await resolveAnchorApi(paper.id, {
@@ -835,6 +920,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           resolving: false,
           anchor,
           error: null,
+          unit,
+          unitCandidates,
         });
       } catch {
         setSelection({
@@ -844,6 +931,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           resolving: false,
           anchor: null,
           error: "无法定位所选文本，请重新选择",
+          unit,
+          unitCandidates,
         });
       }
     },
@@ -871,20 +960,46 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       ? { top: bRect.top, left: bRect.left, bottom: bRect.bottom }
       : null;
 
-    // Extract surrounding 32 chars from page textLayer
+    // Smartly snap raw selection to a clean word, sentence, or paragraph
+    const pageParas = paragraphsByPage.get(pageNum) ?? [];
+    const normRawLower = rawText.replace(/\s+/g, " ").trim().toLowerCase();
+    const matchedPara =
+      pageParas.find((p) => p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower)) ??
+      (normRawLower.length >= 12
+        ? pageParas.find((p) =>
+            p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower.slice(0, 20))
+          )
+        : undefined);
+
+    const fullPageText = pageRegion.querySelector(".textLayer")?.textContent ?? "";
+    const candidates = computeSelectionUnits(
+      rawText,
+      matchedPara ? matchedPara.text : fullPageText
+    );
+    const snappedText = candidates[candidates.defaultUnit] || rawText;
+
+    // Extract surrounding 32 chars from containing paragraph or page textLayer
     let prefix = "";
     let suffix = "";
-    const fullPageText = pageRegion.querySelector(".textLayer")?.textContent ?? "";
-    const idx = fullPageText.indexOf(rawText);
+    const contextText = matchedPara ? matchedPara.text : fullPageText;
+    const idx = contextText.indexOf(snappedText);
     if (idx !== -1) {
-      prefix = fullPageText.slice(Math.max(0, idx - 32), idx);
-      suffix = fullPageText.slice(idx + rawText.length, idx + rawText.length + 32);
+      prefix = contextText.slice(Math.max(0, idx - 32), idx);
+      suffix = contextText.slice(idx + snappedText.length, idx + snappedText.length + 32);
     }
 
-    // New selection clears old pinned selection mark (§9.2)
+    onDismissMark();
     setPinnedSelection(null);
-    void resolveAndOpenToolbar(pageNum, rawText, prefix, suffix, rect);
-  }, [currentPage, resolveAndOpenToolbar, setPinnedSelection]);
+    void resolveAndOpenToolbar(
+      pageNum,
+      snappedText,
+      prefix,
+      suffix,
+      rect,
+      candidates.defaultUnit,
+      candidates
+    );
+  }, [currentPage, paragraphsByPage, resolveAndOpenToolbar, setPinnedSelection, onDismissMark]);
 
   const handleActivatePara = useCallback(
     (para: ParagraphItem) => {
@@ -893,8 +1008,21 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       );
       const r = paraEl?.getBoundingClientRect();
       const rect = r ? { top: r.top, left: r.left, bottom: r.bottom } : { top: 140, left: 320, bottom: 180 };
+      const candidates: SelectionUnitCandidates = {
+        ...computeSelectionUnits(para.text, para.text),
+        defaultUnit: "paragraph",
+      };
+      onDismissMark();
       setPinnedSelection(null);
-      void resolveAndOpenToolbar(para.page, para.text, "", "", rect).then(() => {
+      void resolveAndOpenToolbar(
+        para.page,
+        para.text,
+        "",
+        "",
+        rect,
+        "paragraph",
+        candidates
+      ).then(() => {
         window.setTimeout(() => {
           const firstToolbarBtn = document.querySelector<HTMLButtonElement>(
             '[data-testid="pb-selection-toolbar"] button'
@@ -903,7 +1031,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         }, 40);
       });
     },
-    [resolveAndOpenToolbar, setPinnedSelection]
+    [resolveAndOpenToolbar, setPinnedSelection, onDismissMark]
   );
 
   // J / K single-key paragraph navigation inside focused reader (§9.5, T-45)
@@ -1030,7 +1158,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       onScroll={handleScroll}
       onMouseUp={handleMouseUp}
       onClick={(e) => {
-        // Clicking empty margin outside a page clears persistent selection mark (§9.2)
+        // Clicking empty area closes mark popover and clears selection mark
+        onDismissMark();
         if (e.target === scrollContainerRef.current) {
           setSelection(null);
           setPinnedSelection(null);
@@ -1075,6 +1204,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
                 setRecoveredFailPages((prev) => new Set(prev).add(pNum));
               }}
               pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
+              pageMarks={notesByPage.get(pageNum) ?? []}
+              onClickMark={onClickMark}
               focusedParaId={focusedParaId}
               onFocusPara={setFocusedParaId}
               onActivatePara={handleActivatePara}

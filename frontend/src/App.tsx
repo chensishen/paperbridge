@@ -7,6 +7,7 @@ import {
   cancelJob,
   ChapterItem,
   createNoteApi,
+  deleteNoteApi,
   deletePaperApi,
   DeletePreview,
   EvidenceItem,
@@ -23,8 +24,10 @@ import {
   openPaperApi,
   PaperSummary,
   ParagraphItem,
+  patchNoteApi,
   ProviderSettings,
   ReadingSession,
+  resolveAnchorApi,
   retryJobApi,
   ScopesResponse,
   SearchHit,
@@ -38,6 +41,7 @@ import { ConsentDialog } from "./components/ConsentDialog";
 import { ExportPreview } from "./components/ExportPreview";
 import { ImportDialog } from "./components/ImportDialog";
 import { JobStatus, TrackedJob } from "./components/JobStatus";
+import { MarkPopover } from "./components/MarkPopover";
 import { clearNoteDraft, NotesController, NotesPanel } from "./components/NotesPanel";
 import { Reader, ReaderHandle } from "./components/Reader";
 import {
@@ -51,6 +55,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TranslationPanel } from "./components/TranslationPanel";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
+import { SelectionUnit } from "./utils/selectionSnap";
 
 interface CurrentPaperResponse {
   paper: PaperSummary | null;
@@ -130,6 +135,10 @@ export function App(): React.ReactElement {
   const [pageInput, setPageInput] = useState("1");
   const [askDraft, setAskDraft] = useState("");
   const [activeAnchorForAsk, setActiveAnchorForAsk] = useState<AnchorObject | null>(null);
+  const [activeMarkPopover, setActiveMarkPopover] = useState<{
+    noteId: string;
+    rect: { top: number; left: number; bottom: number };
+  } | null>(null);
 
   const {
     breakpoint,
@@ -1656,6 +1665,12 @@ export function App(): React.ReactElement {
               paper={currentPaper}
               initialSession={initialSession}
               paragraphs={paragraphs}
+              notes={notes}
+              onClickMark={(note, rect) => {
+                setSelection(null);
+                setActiveMarkPopover({ noteId: note.id, rect });
+              }}
+              onDismissMark={() => setActiveMarkPopover(null)}
               onOpenImport={() => setShowImportModal(true)}
               onNetworkError={() => setBackendOffline(true)}
               onNetworkRecovered={() => setBackendOffline(false)}
@@ -1916,9 +1931,105 @@ export function App(): React.ReactElement {
         <SelectionToolbar
           selection={selection}
           onAction={(act) => void handleToolbarAction(act)}
+          onCreateMark={async (annotation) => {
+            if (!currentPaper || !selection.anchor) return;
+            const anchor = selection.anchor;
+            try {
+              const created = await createNoteApi(currentPaper.id, {
+                anchor,
+                annotation,
+              });
+              setNotes((prev) =>
+                [...prev, created].sort(
+                  (a, b) => a.page - b.page || a.created_at.localeCompare(b.created_at)
+                )
+              );
+              setSelection(null);
+              setPinnedSelection(null);
+              window.getSelection()?.removeAllRanges();
+              announce("已标记并高亮所选原文，点击高亮可查看标记");
+            } catch {
+              setInlineNavError("创建标记失败，请重试。");
+            }
+          }}
+          onChangeUnit={(unit: SelectionUnit) => {
+            if (!currentPaper || !selection.unitCandidates) return;
+            const nextText = selection.unitCandidates[unit];
+            if (!nextText) return;
+            const pageNum = selection.page;
+            const rect = selection.rect;
+            const candidates = selection.unitCandidates;
+            setSelection({
+              ...selection,
+              text: nextText,
+              unit,
+              resolving: true,
+              error: null,
+            });
+            void resolveAnchorApi(currentPaper.id, {
+              page: pageNum,
+              text: nextText,
+              prefix: "",
+              suffix: "",
+            })
+              .then((anchor) => {
+                setSelection({
+                  text: nextText,
+                  page: anchor.page,
+                  rect,
+                  resolving: false,
+                  anchor,
+                  error: null,
+                  unit,
+                  unitCandidates: candidates,
+                });
+              })
+              .catch(() => {
+                setSelection({
+                  text: nextText,
+                  page: pageNum,
+                  rect,
+                  resolving: false,
+                  anchor: null,
+                  error: "无法定位所选文本，请重新选择",
+                  unit,
+                  unitCandidates: candidates,
+                });
+              });
+          }}
           onClose={() => setSelection(null)}
         />
       )}
+
+      {activeMarkPopover &&
+        (() => {
+          const targetNote = notes.find((n) => n.id === activeMarkPopover.noteId);
+          if (!targetNote) return null;
+          return (
+            <MarkPopover
+              note={targetNote}
+              rect={activeMarkPopover.rect}
+              onSaveAnnotation={async (noteId, annotation) => {
+                const updated = await patchNoteApi(noteId, annotation);
+                setNotes((prev) => prev.map((x) => (x.id === noteId ? updated : x)));
+                announce("标记内容已更新");
+              }}
+              onDeleteMark={async (note) => {
+                await deleteNoteApi(note.id);
+                clearNoteDraft(note.id);
+                setNotes((prev) => prev.filter((x) => x.id !== note.id));
+                announce("已删除标记");
+              }}
+              onOpenInNotes={(noteId) => {
+                setLeftTab("notes");
+                window.setTimeout(() => {
+                  notesControllerRef.current?.expandAndFocusNote(noteId);
+                }, 40);
+              }}
+              onClose={() => setActiveMarkPopover(null)}
+            />
+          );
+        })()}
 
       {showExportPreview && currentPaper && (
         <ExportPreview
