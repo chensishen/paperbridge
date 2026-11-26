@@ -1146,7 +1146,7 @@ export function App(): React.ReactElement {
                 aria-label={`当前论文：${currentPaper.title}，点击切换论文列表`}
                 onClick={() => setShowPapersMenu((v) => !v)}
                 style={{
-                  maxWidth: breakpoint === "narrow" ? "150px" : "240px",
+                  maxWidth: breakpoint === "narrow" ? "140px" : "180px",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
@@ -1478,7 +1478,7 @@ export function App(): React.ReactElement {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{
-                  width: breakpoint === "narrow" ? "115px" : "165px",
+                  width: breakpoint === "narrow" ? "110px" : "125px",
                   minHeight: "28px",
                   padding: "2px 8px",
                   borderRadius: "6px",
