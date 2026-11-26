@@ -26,6 +26,7 @@ import {
   PageRelativeRect,
   SelectionUnit,
   SelectionUnitCandidates,
+  snapDomSelectionToQuote,
 } from "../utils/selectionSnap";
 
 GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
@@ -165,6 +166,10 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         });
         await textLayerInstance.render();
         if (cancelled) return;
+        // Official PDF.js v4 endOfContent sentinel prevents blank-gap selection jumps!
+        const endOfContent = document.createElement("div");
+        endOfContent.className = "endOfContent";
+        textContainer.appendChild(endOfContent);
         setTextLayerVersion((v) => v + 1);
 
         // Apply span-level highlight when activeHighlight quote matches spans on this page (§9.2)
@@ -464,6 +469,27 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   const [containerWidth, setContainerWidth] = useState<number>(800);
   const [recoveredFailPages, setRecoveredFailPages] = useState<Set<number>>(new Set());
   const [focusedParaId, setFocusedParaId] = useState<string | null>(null);
+  const dragContextRef = useRef<{
+    x: number;
+    y: number;
+    pageNum: number;
+    textLayer: HTMLElement | null;
+    anchorSpanText: string;
+  } | null>(null);
+
+  // Release PDF.js `.selecting` & cross-page lock cleanly even when mouseup occurs outside reader
+  useEffect(() => {
+    const clearDragState = () => {
+      const ctx = dragContextRef.current;
+      if (!ctx) return;
+      ctx.textLayer?.classList.remove("selecting");
+      scrollContainerRef.current
+        ?.querySelectorAll<HTMLElement>(".textLayer.pb-textlayer-locked")
+        .forEach((el) => el.classList.remove("pb-textlayer-locked"));
+    };
+    window.addEventListener("mouseup", clearDragState);
+    return () => window.removeEventListener("mouseup", clearDragState);
+  }, []);
 
   const programmaticLockUntilRef = useRef<number>(0);
   const pendingScrollTargetRef = useRef<{ page: number; ratio: number } | null>(null);
@@ -939,67 +965,177 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     [paper.id, setSelection]
   );
 
-  const handleMouseUp = useCallback(() => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) {
-      return;
-    }
-    const rawText = sel.toString().trim();
-    if (!rawText) return;
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const tgt = e.target as HTMLElement | null;
+      const textLayer = tgt?.closest<HTMLElement>(".textLayer") ?? null;
+      const pageRegion = tgt?.closest<HTMLElement>("[data-page]") ?? null;
+      if (!textLayer || !pageRegion) {
+        dragContextRef.current = null;
+        return;
+      }
+      const pageNum = Number.parseInt(pageRegion.dataset.page || "1", 10) || currentPage;
+      // Activate official PDF.js v4 endOfContent barrier on this page & lock other pages!
+      textLayer.classList.add("selecting");
+      scrollContainerRef.current
+        ?.querySelectorAll<HTMLElement>(".textLayer")
+        .forEach((el) => {
+          if (el !== textLayer) el.classList.add("pb-textlayer-locked");
+        });
+      dragContextRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        pageNum,
+        textLayer,
+        anchorSpanText: tgt?.tagName === "SPAN" ? (tgt.textContent || "").trim() : "",
+      };
+    },
+    [currentPage]
+  );
 
-    const anchorNode = sel.anchorNode;
-    const elem =
-      anchorNode instanceof HTMLElement ? anchorNode : anchorNode?.parentElement ?? null;
-    const pageRegion = elem?.closest<HTMLElement>("[data-page]");
-    if (!pageRegion) return;
+  const handleMouseUp = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const dragCtx = dragContextRef.current;
+      dragContextRef.current = null;
+      if (dragCtx?.textLayer) {
+        dragCtx.textLayer.classList.remove("selecting");
+      }
+      scrollContainerRef.current
+        ?.querySelectorAll<HTMLElement>(".textLayer.pb-textlayer-locked")
+        .forEach((el) => el.classList.remove("pb-textlayer-locked"));
 
-    const pageNum = Number.parseInt(pageRegion.dataset.page || "1", 10) || currentPage;
-    const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-    const bRect = range ? range.getBoundingClientRect() : null;
-    const rect = bRect
-      ? { top: bRect.top, left: bRect.left, bottom: bRect.bottom }
-      : null;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        return;
+      }
+      let rawText = sel.toString().trim();
+      if (!rawText) return;
 
-    // Smartly snap raw selection to a clean word, sentence, or paragraph
-    const pageParas = paragraphsByPage.get(pageNum) ?? [];
-    const normRawLower = rawText.replace(/\s+/g, " ").trim().toLowerCase();
-    const matchedPara =
-      pageParas.find((p) => p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower)) ??
-      (normRawLower.length >= 12
-        ? pageParas.find((p) =>
-            p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower.slice(0, 20))
-          )
-        : undefined);
+      const anchorNode = sel.anchorNode;
+      const elem =
+        anchorNode instanceof HTMLElement ? anchorNode : anchorNode?.parentElement ?? null;
+      const pageRegion =
+        elem?.closest<HTMLElement>("[data-page]") ??
+        (dragCtx
+          ? scrollContainerRef.current?.querySelector<HTMLElement>(
+              `[data-page="${dragCtx.pageNum}"]`
+            ) ?? null
+          : null);
+      if (!pageRegion) return;
 
-    const fullPageText = pageRegion.querySelector(".textLayer")?.textContent ?? "";
-    const candidates = computeSelectionUnits(
-      rawText,
-      matchedPara ? matchedPara.text : fullPageText
-    );
-    const snappedText = candidates[candidates.defaultUnit] || rawText;
+      const pageNum = Number.parseInt(pageRegion.dataset.page || "1", 10) || currentPage;
+      const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const bRect = range ? range.getBoundingClientRect() : null;
+      const pageRect = pageRegion.getBoundingClientRect();
+      const pageParas = paragraphsByPage.get(pageNum) ?? [];
 
-    // Extract surrounding 32 chars from containing paragraph or page textLayer
-    let prefix = "";
-    let suffix = "";
-    const contextText = matchedPara ? matchedPara.text : fullPageText;
-    const idx = contextText.indexOf(snappedText);
-    if (idx !== -1) {
-      prefix = contextText.slice(Math.max(0, idx - 32), idx);
-      suffix = contextText.slice(idx + snappedText.length, idx + snappedText.length + 32);
-    }
+      // Detect pointer-local paragraph via backend bboxes so slight mouse drift NEVER jumps to another column/region!
+      const findParaAtClientPoint = (cx: number, cy: number): ParagraphItem | undefined => {
+        const px = (cx - pageRect.left) / effectiveScale;
+        const py = (cy - pageRect.top) / effectiveScale;
+        let best: ParagraphItem | undefined;
+        let bestDist = Infinity;
+        for (const p of pageParas) {
+          for (const bb of p.bboxes) {
+            const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
+            const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = p;
+            }
+          }
+        }
+        return bestDist <= 28 ? best : undefined;
+      };
 
-    onDismissMark();
-    setPinnedSelection(null);
-    void resolveAndOpenToolbar(
-      pageNum,
-      snappedText,
-      prefix,
-      suffix,
-      rect,
-      candidates.defaultUnit,
-      candidates
-    );
-  }, [currentPage, paragraphsByPage, resolveAndOpenToolbar, setPinnedSelection, onDismissMark]);
+      const startPara = dragCtx ? findParaAtClientPoint(dragCtx.x, dragCtx.y) : undefined;
+      const dragDy = dragCtx ? Math.abs(e.clientY - dragCtx.y) : 0;
+      const dragDx = dragCtx ? Math.abs(e.clientX - dragCtx.x) : 0;
+
+      // Guard against runaway cross-column/cross-region PDF.js selection jumps!
+      const isRunawayJump = Boolean(
+        dragCtx &&
+          bRect &&
+          ((bRect.height > dragDy + 120 && dragDy < 80) ||
+            (bRect.width > Math.max(260, dragDx + 180) && bRect.height > 100 && dragDy < 60))
+      );
+
+      let matchedPara: ParagraphItem | undefined;
+      if (isRunawayJump && startPara) {
+        matchedPara = startPara;
+        rawText = dragCtx?.anchorSpanText || startPara.text;
+      } else {
+        const normRawLower = rawText.replace(/\s+/g, " ").trim().toLowerCase();
+        matchedPara =
+          (startPara &&
+          startPara.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower)
+            ? startPara
+            : undefined) ??
+          pageParas.find((p) =>
+            p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower)
+          ) ??
+          startPara ??
+          (normRawLower.length >= 12
+            ? pageParas.find((p) =>
+                p.text.replace(/\s+/g, " ").toLowerCase().includes(normRawLower.slice(0, 20))
+              )
+            : undefined);
+      }
+
+      const textLayerEl = pageRegion.querySelector<HTMLElement>(".textLayer");
+      const fullPageText = textLayerEl?.textContent ?? "";
+      const candidates = computeSelectionUnits(
+        rawText,
+        matchedPara ? matchedPara.text : fullPageText
+      );
+      const snappedText = candidates[candidates.defaultUnit] || rawText;
+
+      // Visually snap browser selection to the exact clean word/sentence/paragraph!
+      if (textLayerEl) {
+        snapDomSelectionToQuote(textLayerEl, snappedText);
+      }
+
+      const finalSel = window.getSelection();
+      const finalRange = finalSel && finalSel.rangeCount > 0 ? finalSel.getRangeAt(0) : range;
+      const finalRect = finalRange ? finalRange.getBoundingClientRect() : bRect;
+      const rect = finalRect
+        ? { top: finalRect.top, left: finalRect.left, bottom: finalRect.bottom }
+        : dragCtx
+          ? { top: dragCtx.y - 14, left: dragCtx.x, bottom: dragCtx.y + 14 }
+          : null;
+
+      // Extract surrounding 32 chars from containing paragraph or page textLayer
+      let prefix = "";
+      let suffix = "";
+      const contextText = matchedPara ? matchedPara.text : fullPageText;
+      const idx = contextText.indexOf(snappedText);
+      if (idx !== -1) {
+        prefix = contextText.slice(Math.max(0, idx - 32), idx);
+        suffix = contextText.slice(idx + snappedText.length, idx + snappedText.length + 32);
+      }
+
+      onDismissMark();
+      setPinnedSelection(null);
+      void resolveAndOpenToolbar(
+        pageNum,
+        snappedText,
+        prefix,
+        suffix,
+        rect,
+        candidates.defaultUnit,
+        candidates
+      );
+    },
+    [
+      currentPage,
+      effectiveScale,
+      paragraphsByPage,
+      resolveAndOpenToolbar,
+      setPinnedSelection,
+      onDismissMark,
+    ]
+  );
 
   const handleActivatePara = useCallback(
     (para: ParagraphItem) => {
@@ -1156,6 +1292,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       aria-label="PDF 论文阅读区"
       data-testid="pb-reader-scroll"
       onScroll={handleScroll}
+      onMouseDown={handleMouseDown}
       onMouseUp={handleMouseUp}
       onClick={(e) => {
         // Clicking empty area closes mark popover and clears selection mark

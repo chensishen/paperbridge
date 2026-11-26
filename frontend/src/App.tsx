@@ -55,7 +55,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TranslationPanel } from "./components/TranslationPanel";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
-import { SelectionUnit } from "./utils/selectionSnap";
+import { SelectionUnit, snapDomSelectionToQuote } from "./utils/selectionSnap";
 
 interface CurrentPaperResponse {
   paper: PaperSummary | null;
@@ -1959,6 +1959,10 @@ export function App(): React.ReactElement {
             const pageNum = selection.page;
             const rect = selection.rect;
             const candidates = selection.unitCandidates;
+            const tl = document.querySelector<HTMLElement>(
+              `[data-testid="pb-pdf-page-${pageNum}"] .textLayer`
+            );
+            if (tl) snapDomSelectionToQuote(tl, nextText);
             setSelection({
               ...selection,
               text: nextText,

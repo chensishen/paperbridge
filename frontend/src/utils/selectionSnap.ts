@@ -147,20 +147,12 @@ export interface PageRelativeRect {
   height: number;
 }
 
-/**
- * Find exact page-relative highlight rects for `quote` inside a rendered PDF.js `.textLayer`.
- * Works down to single words, sentences, or full paragraphs.
- */
-export function findQuoteRectsInTextLayer(
-  textContainer: HTMLElement,
-  pageEl: HTMLElement,
-  quote: string
-): PageRelativeRect[] {
+function findQuoteRangeInTextLayer(textContainer: HTMLElement, quote: string): Range | null {
   const targetNorm = normalizeSpaces(quote).toLowerCase();
-  if (!targetNorm) return [];
+  if (!targetNorm) return null;
 
   const spans = Array.from(textContainer.querySelectorAll<HTMLElement>("span"));
-  if (!spans.length) return [];
+  if (!spans.length) return null;
 
   // Build normalized text stream with char -> (node, offset) map
   const normChars: string[] = [];
@@ -217,11 +209,11 @@ export function findQuoteRectsInTextLayer(
     }
   }
 
-  if (matchIdx === -1) return [];
+  if (matchIdx === -1) return null;
 
   const startEntry = charMap[matchIdx];
   const endEntry = charMap[Math.min(charMap.length - 1, matchIdx + matchLen - 1)];
-  if (!startEntry || !endEntry) return [];
+  if (!startEntry || !endEntry) return null;
 
   try {
     const range = document.createRange();
@@ -230,6 +222,37 @@ export function findQuoteRectsInTextLayer(
       endEntry.node,
       Math.min((endEntry.node.nodeValue || "").length, endEntry.offset + 1)
     );
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Visually snap the browser's active text selection to `quote` inside `textContainer`
+ * so the highlighted selection matches the snapped word/sentence/paragraph cleanly.
+ */
+export function snapDomSelectionToQuote(textContainer: HTMLElement, quote: string): void {
+  const range = findQuoteRangeInTextLayer(textContainer, quote);
+  if (!range) return;
+  const sel = window.getSelection();
+  if (!sel) return;
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/**
+ * Find exact page-relative highlight rects for `quote` inside a rendered PDF.js `.textLayer`.
+ * Works down to single words, sentences, or full paragraphs.
+ */
+export function findQuoteRectsInTextLayer(
+  textContainer: HTMLElement,
+  pageEl: HTMLElement,
+  quote: string
+): PageRelativeRect[] {
+  const range = findQuoteRangeInTextLayer(textContainer, quote);
+  if (!range) return [];
+  try {
     const pageRect = pageEl.getBoundingClientRect();
     const rawRects = Array.from(range.getClientRects()).filter(
       (r) => r.width >= 2 && r.height >= 2
