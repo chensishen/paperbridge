@@ -509,6 +509,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     scale,
     scaleMode,
     singleKeyEnabled,
+    doubleClickUnit,
     activeHighlight,
     pinnedSelection,
     returnPosition,
@@ -1142,6 +1143,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     [
       currentPage,
       effectiveScale,
+      doubleClickUnit,
       paragraphsByPage,
       resolveAndOpenToolbar,
       setPinnedSelection,
@@ -1202,7 +1204,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         seedText,
         matchedPara ? matchedPara.text : fullPageText
       );
-      const snappedUnit = candidates.defaultUnit;
+      const snappedUnit = doubleClickUnit;
       const snappedText = candidates[snappedUnit] || seedText;
 
       snapDomSelectionToQuote(textLayerEl, snappedText);
@@ -1238,6 +1240,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     [
       currentPage,
       effectiveScale,
+      doubleClickUnit,
       paragraphsByPage,
       resolveAndOpenToolbar,
       setPinnedSelection,

@@ -146,6 +146,7 @@ export function App(): React.ReactElement {
     rightCollapsed,
     rightTab,
     singleKeyEnabled,
+    doubleClickUnit,
     backendOffline,
     liveAnnouncement,
     inlineNavError,
@@ -164,6 +165,7 @@ export function App(): React.ReactElement {
     setLeftTab,
     setRightTab,
     setSingleKeyEnabled,
+    setDoubleClickUnit,
     setBackendOffline,
     announce,
     setInlineNavError,
@@ -1353,6 +1355,108 @@ export function App(): React.ReactElement {
               </button>
             </div>
 
+            <div
+              role="group"
+              aria-label="双击选区粒度"
+              data-testid="pb-topbar-selection-unit"
+              className="pb-control-group"
+              style={{ padding: "2px 4px", gap: "2px" }}
+            >
+              <span
+                style={{
+                  fontSize: "0.74rem",
+                  color: "var(--pb-text-muted)",
+                  padding: "0 4px",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                选区
+              </span>
+              {(
+                [
+                  { key: "word", label: "词" },
+                  { key: "sentence", label: "句" },
+                  { key: "paragraph", label: "段" },
+                ] as { key: SelectionUnit; label: string }[]
+              ).map((u) => {
+                const active = (selection?.unit ?? doubleClickUnit) === u.key;
+                return (
+                  <button
+                    key={u.key}
+                    type="button"
+                    data-testid={`pb-unit-${u.key}`}
+                    aria-pressed={active}
+                    title={`双击默认选中${u.label}；选中后点击可切换为${u.label}`}
+                    onClick={() => {
+                      setDoubleClickUnit(u.key);
+                      if (!currentPaper || !selection?.unitCandidates) return;
+                      const nextText = selection.unitCandidates[u.key];
+                      if (!nextText) return;
+                      const pageNum = selection.page;
+                      const rect = selection.rect;
+                      const candidates = selection.unitCandidates;
+                      const tl = document.querySelector<HTMLElement>(
+                        `[data-testid="pb-pdf-page-${pageNum}"] .textLayer`
+                      );
+                      if (tl) snapDomSelectionToQuote(tl, nextText);
+                      setSelection({
+                        ...selection,
+                        text: nextText,
+                        unit: u.key,
+                        resolving: true,
+                        error: null,
+                      });
+                      void resolveAnchorApi(currentPaper.id, {
+                        page: pageNum,
+                        text: nextText,
+                        prefix: "",
+                        suffix: "",
+                      })
+                        .then((anchor) => {
+                          setSelection({
+                            text: nextText,
+                            page: anchor.page,
+                            rect,
+                            resolving: false,
+                            anchor,
+                            error: null,
+                            unit: u.key,
+                            unitCandidates: candidates,
+                          });
+                        })
+                        .catch(() => {
+                          setSelection({
+                            text: nextText,
+                            page: pageNum,
+                            rect,
+                            resolving: false,
+                            anchor: null,
+                            error: "无法定位所选文本，请重新选择",
+                            unit: u.key,
+                            unitCandidates: candidates,
+                          });
+                        });
+                    }}
+                    style={{
+                      minHeight: "26px",
+                      minWidth: "28px",
+                      padding: "1px 7px",
+                      borderRadius: "6px",
+                      border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                      background: active ? "var(--pb-surface)" : "transparent",
+                      color: active ? "var(--pb-accent)" : "var(--pb-text)",
+                      fontWeight: active ? 600 : 400,
+                      fontSize: "0.78rem",
+                      boxShadow: active ? "var(--pb-shadow-sm)" : "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {u.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1540,6 +1644,35 @@ export function App(): React.ReactElement {
           )}
         </div>
       </header>
+
+      {selection && currentPaper && (
+        <SelectionToolbar
+          selection={selection}
+          onAction={(act) => void handleToolbarAction(act)}
+          onCreateMark={async (annotation) => {
+            if (!selection.anchor) return;
+            const anchor = selection.anchor;
+            try {
+              const created = await createNoteApi(currentPaper.id, {
+                anchor,
+                annotation,
+              });
+              setNotes((prev) =>
+                [...prev, created].sort(
+                  (a, b) => a.page - b.page || a.created_at.localeCompare(b.created_at)
+                )
+              );
+              setSelection(null);
+              setPinnedSelection(null);
+              window.getSelection()?.removeAllRanges();
+              announce("已标记并高亮所选原文，点击高亮可查看标记");
+            } catch {
+              setInlineNavError("创建标记失败，请重试。");
+            }
+          }}
+          onClose={() => setSelection(null)}
+        />
+      )}
 
       {inlineNavError && (
         <div
@@ -1925,84 +2058,6 @@ export function App(): React.ReactElement {
             )}
           </aside>
         </div>
-      )}
-
-      {selection && (
-        <SelectionToolbar
-          selection={selection}
-          onAction={(act) => void handleToolbarAction(act)}
-          onCreateMark={async (annotation) => {
-            if (!currentPaper || !selection.anchor) return;
-            const anchor = selection.anchor;
-            try {
-              const created = await createNoteApi(currentPaper.id, {
-                anchor,
-                annotation,
-              });
-              setNotes((prev) =>
-                [...prev, created].sort(
-                  (a, b) => a.page - b.page || a.created_at.localeCompare(b.created_at)
-                )
-              );
-              setSelection(null);
-              setPinnedSelection(null);
-              window.getSelection()?.removeAllRanges();
-              announce("已标记并高亮所选原文，点击高亮可查看标记");
-            } catch {
-              setInlineNavError("创建标记失败，请重试。");
-            }
-          }}
-          onChangeUnit={(unit: SelectionUnit) => {
-            if (!currentPaper || !selection.unitCandidates) return;
-            const nextText = selection.unitCandidates[unit];
-            if (!nextText) return;
-            const pageNum = selection.page;
-            const rect = selection.rect;
-            const candidates = selection.unitCandidates;
-            const tl = document.querySelector<HTMLElement>(
-              `[data-testid="pb-pdf-page-${pageNum}"] .textLayer`
-            );
-            if (tl) snapDomSelectionToQuote(tl, nextText);
-            setSelection({
-              ...selection,
-              text: nextText,
-              unit,
-              resolving: true,
-              error: null,
-            });
-            void resolveAnchorApi(currentPaper.id, {
-              page: pageNum,
-              text: nextText,
-              prefix: "",
-              suffix: "",
-            })
-              .then((anchor) => {
-                setSelection({
-                  text: nextText,
-                  page: anchor.page,
-                  rect,
-                  resolving: false,
-                  anchor,
-                  error: null,
-                  unit,
-                  unitCandidates: candidates,
-                });
-              })
-              .catch(() => {
-                setSelection({
-                  text: nextText,
-                  page: pageNum,
-                  rect,
-                  resolving: false,
-                  anchor: null,
-                  error: "无法定位所选文本，请重新选择",
-                  unit,
-                  unitCandidates: candidates,
-                });
-              });
-          }}
-          onClose={() => setSelection(null)}
-        />
       )}
 
       {activeMarkPopover &&

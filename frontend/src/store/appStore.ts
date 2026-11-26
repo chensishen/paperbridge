@@ -41,6 +41,17 @@ export interface SelectionState {
 
 const LAYOUT_KEY = "pb:layout";
 const SINGLE_KEY_STORAGE = "pb:single-key";
+const DBLCLICK_UNIT_KEY = "pb:dblclick-unit";
+
+function readDoubleClickUnit(): SelectionUnit {
+  try {
+    const v = localStorage.getItem(DBLCLICK_UNIT_KEY);
+    if (v === "word" || v === "sentence" || v === "paragraph") return v;
+  } catch {
+    // ignore
+  }
+  return "word";
+}
 
 function readInitialLayout(): PersistedLayout {
   try {
@@ -98,6 +109,7 @@ interface AppStoreState {
   leftTab: LeftTab;
   rightTab: RightTab;
   singleKeyEnabled: boolean;
+  doubleClickUnit: SelectionUnit;
   backendOffline: boolean;
   liveAnnouncement: string;
   inlineNavError: string | null;
@@ -128,6 +140,7 @@ interface AppStoreState {
   setLeftTab: (tab: LeftTab) => void;
   setRightTab: (tab: RightTab) => void;
   setSingleKeyEnabled: (enabled: boolean) => void;
+  setDoubleClickUnit: (unit: SelectionUnit) => void;
   setBackendOffline: (offline: boolean) => void;
   announce: (msg: string) => void;
   setInlineNavError: (msg: string | null) => void;
@@ -156,6 +169,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   leftTab: initLayout.leftTab,
   rightTab: initLayout.rightTab ?? "qa",
   singleKeyEnabled: readSingleKeyEnabled(),
+  doubleClickUnit: readDoubleClickUnit(),
   backendOffline: false,
   liveAnnouncement: "",
   inlineNavError: null,
@@ -269,6 +283,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       // ignore
     }
     set({ singleKeyEnabled: enabled });
+  },
+
+  setDoubleClickUnit: (unit) => {
+    try {
+      localStorage.setItem(DBLCLICK_UNIT_KEY, unit);
+    } catch {
+      // ignore
+    }
+    set({ doubleClickUnit: unit });
   },
 
   setBackendOffline: (offline) => set({ backendOffline: offline }),

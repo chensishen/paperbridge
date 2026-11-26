@@ -70,14 +70,16 @@ test("Clean paper (zero unsolicited badges), smart word/sentence/paragraph selec
   await expect(page.getByTestId("pb-page-formula-badge")).toHaveCount(0);
   await expect(page.locator(".pb-mark-highlight")).toHaveCount(0);
 
-  // 2a. Normal drag keeps user's exact dragged phrase (does NOT force-expand)
+  // 2a. Top toolbar contains the `选区 [词] [句] [段]` switcher! Normal drag preserves exact text.
+  await expect(page.getByRole("banner").getByTestId("pb-topbar-selection-unit")).toBeVisible();
   await pageInput.fill("5");
   await pageInput.press("Enter");
   await selectPartialTextOnPage(page, 5, "twelve identical");
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
   await expect(page.getByTestId("pb-selection-preview-text")).toHaveText("“twelve identical”");
-  await expect(page.getByTestId("pb-unit-word")).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByTestId("pb-unit-sentence")).toHaveAttribute("aria-pressed", "false");
+  // Selection toolbar is docked cleanly at the top (below header), NOT floating over the PDF!
+  const tbBox = await page.getByTestId("pb-selection-toolbar").boundingBox();
+  expect((tbBox?.y ?? 999)).toBeLessThan(120);
 
   // 2b. Double-click triggers smart word/sentence/paragraph snapping ("identic" -> "identical")!
   const page5 = page.getByTestId("pb-pdf-page-5");
