@@ -1004,6 +1004,11 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         ?.querySelectorAll<HTMLElement>(".textLayer.pb-textlayer-locked")
         .forEach((el) => el.classList.remove("pb-textlayer-locked"));
 
+      // Double-click is handled cleanly by handleDoubleClick (word/sentence/paragraph smart snap)
+      if (e.detail === 2) {
+        return;
+      }
+
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         return;
@@ -1089,11 +1094,18 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         rawText,
         matchedPara ? matchedPara.text : fullPageText
       );
-      const snappedText = candidates[candidates.defaultUnit] || rawText;
 
-      // Visually snap browser selection to the exact clean word/sentence/paragraph!
-      if (textLayerEl) {
-        snapDomSelectionToQuote(textLayerEl, snappedText);
+      // Triple-click snaps to full paragraph; normal drag preserves user's exact selection!
+      let selectedText = rawText;
+      let activeUnit: SelectionUnit | undefined = undefined;
+      if (e.detail >= 3) {
+        selectedText = candidates.paragraph || rawText;
+        activeUnit = "paragraph";
+        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText);
+      } else if (isRunawayJump) {
+        selectedText = candidates.sentence || rawText;
+        activeUnit = "sentence";
+        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText);
       }
 
       const finalSel = window.getSelection();
@@ -1106,6 +1118,102 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           : null;
 
       // Extract surrounding 32 chars from containing paragraph or page textLayer
+      let prefix = "";
+      let suffix = "";
+      const contextText = matchedPara ? matchedPara.text : fullPageText;
+      const idx = contextText.indexOf(selectedText);
+      if (idx !== -1) {
+        prefix = contextText.slice(Math.max(0, idx - 32), idx);
+        suffix = contextText.slice(idx + selectedText.length, idx + selectedText.length + 32);
+      }
+
+      onDismissMark();
+      setPinnedSelection(null);
+      void resolveAndOpenToolbar(
+        pageNum,
+        selectedText,
+        prefix,
+        suffix,
+        rect,
+        activeUnit,
+        candidates
+      );
+    },
+    [
+      currentPage,
+      effectiveScale,
+      paragraphsByPage,
+      resolveAndOpenToolbar,
+      setPinnedSelection,
+      onDismissMark,
+    ]
+  );
+
+  // Double-click smartly snaps selection to a clean Word / Sentence / Paragraph!
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const tgt = e.target as HTMLElement | null;
+      const pageRegion = tgt?.closest<HTMLElement>("[data-page]");
+      if (!pageRegion) return;
+      const textLayerEl = pageRegion.querySelector<HTMLElement>(".textLayer");
+      if (!textLayerEl || !tgt?.closest(".textLayer")) return;
+
+      const pageNum = Number.parseInt(pageRegion.dataset.page || "1", 10) || currentPage;
+      const pageRect = pageRegion.getBoundingClientRect();
+      const pageParas = paragraphsByPage.get(pageNum) ?? [];
+
+      const sel = window.getSelection();
+      const browserWord = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+
+      // Locate paragraph at double-click pointer coordinates
+      const px = (e.clientX - pageRect.left) / effectiveScale;
+      const py = (e.clientY - pageRect.top) / effectiveScale;
+      let matchedPara: ParagraphItem | undefined;
+      let bestDist = Infinity;
+      for (const p of pageParas) {
+        for (const bb of p.bboxes) {
+          const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
+          const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
+          const d = Math.hypot(dx, dy);
+          if (d < bestDist) {
+            bestDist = d;
+            matchedPara = p;
+          }
+        }
+      }
+      if (bestDist > 36) matchedPara = undefined;
+
+      const seedText =
+        browserWord ||
+        (tgt.tagName === "SPAN" ? (tgt.textContent || "").trim() : "") ||
+        matchedPara?.text ||
+        "";
+      if (!seedText) return;
+
+      if (!matchedPara) {
+        const lowerSeed = seedText.replace(/\s+/g, " ").toLowerCase();
+        matchedPara = pageParas.find((p) =>
+          p.text.replace(/\s+/g, " ").toLowerCase().includes(lowerSeed)
+        );
+      }
+
+      const fullPageText = textLayerEl.textContent ?? "";
+      const candidates = computeSelectionUnits(
+        seedText,
+        matchedPara ? matchedPara.text : fullPageText
+      );
+      const snappedUnit = candidates.defaultUnit;
+      const snappedText = candidates[snappedUnit] || seedText;
+
+      snapDomSelectionToQuote(textLayerEl, snappedText);
+
+      const finalSel = window.getSelection();
+      const finalRange = finalSel && finalSel.rangeCount > 0 ? finalSel.getRangeAt(0) : null;
+      const finalRect = finalRange ? finalRange.getBoundingClientRect() : null;
+      const rect = finalRect
+        ? { top: finalRect.top, left: finalRect.left, bottom: finalRect.bottom }
+        : { top: e.clientY - 14, left: e.clientX, bottom: e.clientY + 14 };
+
       let prefix = "";
       let suffix = "";
       const contextText = matchedPara ? matchedPara.text : fullPageText;
@@ -1123,7 +1231,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         prefix,
         suffix,
         rect,
-        candidates.defaultUnit,
+        snappedUnit,
         candidates
       );
     },
@@ -1294,6 +1402,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       onScroll={handleScroll}
       onMouseDown={handleMouseDown}
       onMouseUp={handleMouseUp}
+      onDoubleClick={handleDoubleClick}
       onClick={(e) => {
         // Clicking empty area closes mark popover and clears selection mark
         onDismissMark();

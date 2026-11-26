@@ -122,7 +122,7 @@ export function SelectionToolbar({
     fontSize: "0.82rem",
   });
 
-  const activeUnit = selection.unit ?? "sentence";
+  const activeUnit = selection.unit;
   const unitLabels: { key: SelectionUnit; label: string }[] = [
     { key: "word", label: "词" },
     { key: "sentence", label: "句" },

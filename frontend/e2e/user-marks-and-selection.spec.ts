@@ -70,10 +70,42 @@ test("Clean paper (zero unsolicited badges), smart word/sentence/paragraph selec
   await expect(page.getByTestId("pb-page-formula-badge")).toHaveCount(0);
   await expect(page.locator(".pb-mark-highlight")).toHaveCount(0);
 
-  // 2. Navigate to page 5 and select a partial word "identic" -> snaps cleanly to full word "identical"!
+  // 2a. Normal drag keeps user's exact dragged phrase (does NOT force-expand)
   await pageInput.fill("5");
   await pageInput.press("Enter");
-  await selectPartialTextOnPage(page, 5, "identic");
+  await selectPartialTextOnPage(page, 5, "twelve identical");
+  await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
+  await expect(page.getByTestId("pb-selection-preview-text")).toHaveText("“twelve identical”");
+  await expect(page.getByTestId("pb-unit-word")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("pb-unit-sentence")).toHaveAttribute("aria-pressed", "false");
+
+  // 2b. Double-click triggers smart word/sentence/paragraph snapping ("identic" -> "identical")!
+  const page5 = page.getByTestId("pb-pdf-page-5");
+  await page5.evaluate(() => {
+    const spans = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="pb-pdf-page-5"] .textLayer span'));
+    for (const sp of spans) {
+      const txt = sp.textContent || "";
+      const idx = txt.toLowerCase().indexOf("identic");
+      if (idx !== -1 && sp.firstChild) {
+        const range = document.createRange();
+        range.setStart(sp.firstChild, idx);
+        range.setEnd(sp.firstChild, idx + 7);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        const r = range.getBoundingClientRect();
+        sp.dispatchEvent(
+          new MouseEvent("dblclick", {
+            bubbles: true,
+            detail: 2,
+            clientX: r.left + r.width / 2,
+            clientY: r.top + r.height / 2,
+          })
+        );
+        break;
+      }
+    }
+  });
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
   await expect(page.getByTestId("pb-unit-word")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("pb-selection-preview-text")).toContainText("identical");
