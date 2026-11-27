@@ -144,10 +144,10 @@ def resolve_selection_anchor(
     norm_prefix = normalize_text(prefix[-32:] if prefix else "")
     norm_suffix = normalize_text(suffix[:32] if suffix else "")
 
-    # Step A: search paragraphs on the target page (single paragraph first, then cross-paragraph)
+    # Step A: search paragraphs on target page (and previous page in case a cross-page paragraph continues onto `page`)
     page_rows = conn.execute(
-        "SELECT id, page, ord, text, norm_text, text_hash, has_formula, bboxes FROM paragraphs WHERE paper_id = ? AND page = ? ORDER BY ord",
-        (paper_id, page),
+        "SELECT id, page, ord, text, norm_text, text_hash, has_formula, bboxes FROM paragraphs WHERE paper_id = ? AND page IN (?, ?) ORDER BY CASE WHEN page = ? THEN 0 ELSE 1 END, ord",
+        (paper_id, page, max(1, page - 1), page),
     ).fetchall()
 
     best_hit: tuple[sqlite3.Row, int, int, int] | None = None
@@ -294,10 +294,10 @@ def relocate_anchor(
                             "bboxes": all_bboxes,
                         }
 
-    # Step 2: Quote + Context on anchor.page (§5.3 step 2)
+    # Step 2: Quote + Context on anchor.page (and adjacent previous page for cross-page paragraphs) (§5.3 step 2)
     page_rows = conn.execute(
-        "SELECT id, page, ord, text, norm_text, text_hash, bboxes, chapter_id FROM paragraphs WHERE paper_id = ? AND page = ? ORDER BY ord",
-        (paper_id, anchor_page),
+        "SELECT id, page, ord, text, norm_text, text_hash, bboxes, chapter_id FROM paragraphs WHERE paper_id = ? AND page IN (?, ?) ORDER BY CASE WHEN page = ? THEN 0 ELSE 1 END, ord",
+        (paper_id, anchor_page, max(1, anchor_page - 1), anchor_page),
     ).fetchall()
     best_s2: tuple[sqlite3.Row, int, int, int] | None = None
     for row in page_rows:

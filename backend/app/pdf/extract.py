@@ -348,10 +348,62 @@ def _merge_shattered_blocks(
 
         # Same visual line (inline font/math split on one line) can still merge even if prev is bold
         same_visual_line = abs(curr.y0 - prev.y0) <= 3.0
+        gap_y = curr.y0 - prev.y1
+        prev_is_h = _is_heading_block(prev, body_median)
+        curr_is_h = _is_heading_block(curr, body_median)
+
+        # Merge multi-line titles / headings (e.g. 2-line centered paper titles) that share font & style
+        if prev_is_h and curr_is_h and not same_visual_line:
+            same_heading_font = (
+                abs(prev.avg_font_size - curr.avg_font_size) <= 1.2
+                and _is_bold_block(prev) == _is_bold_block(curr)
+            )
+            tight_heading_gap = (
+                -max(6.0, prev.avg_font_size * 0.40)
+                <= gap_y
+                <= max(8.0, prev.avg_font_size * 0.65)
+            )
+            prev_center = (prev.x0 + prev.x1) / 2.0
+            curr_center = (curr.x0 + curr.x1) / 2.0
+            aligned_heading = (
+                abs(prev_center - curr_center) <= 28.0
+                or abs(prev.x0 - curr.x0) <= 24.0
+                or (min(prev.x1, curr.x1) - max(prev.x0, curr.x0)) > 0
+            )
+            curr_starts_new_section = bool(
+                NUMBERED_HEADING_RE.match(curr.text.strip())
+                or EXACT_SECTION_RE.match(curr.text.strip())
+            )
+            if (
+                same_heading_font
+                and tight_heading_gap
+                and aligned_heading
+                and not TERMINAL_PUNCT_RE.search(prev.text)
+                and not curr_starts_new_section
+                and (len(prev.text) + len(curr.text) + 1) < 180
+            ):
+                combined_lines = prev.lines + curr.lines
+                disp = join_lines_display(combined_lines)
+                norm = normalize_text(disp)
+                prev.lines = combined_lines
+                prev.bboxes = _merge_overlapping_line_bboxes(prev.bboxes + curr.bboxes)
+                prev.x0 = min(prev.x0, curr.x0)
+                prev.y0 = min(prev.y0, curr.y0)
+                prev.x1 = max(prev.x1, curr.x1)
+                prev.y1 = max(prev.y1, curr.y1)
+                prev.font_names |= curr.font_names
+                prev.math_font_chars += curr.math_font_chars
+                prev.bold_chars += curr.bold_chars
+                prev.total_chars += curr.total_chars
+                prev.text = disp
+                prev.norm_text = norm
+                continue
+            merged.append(curr)
+            continue
 
         # Never merge standalone headings, captions, or new list items across lines
         if not same_visual_line:
-            if _is_heading_block(prev, body_median) or _is_heading_block(curr, body_median):
+            if prev_is_h or curr_is_h:
                 merged.append(curr)
                 continue
             if _is_bold_block(prev) and not _is_bold_block(curr) and len(prev.text) < 100 and len(prev.lines) <= 2:
@@ -360,7 +412,7 @@ def _merge_shattered_blocks(
         if CAPTION_RE.match(curr.text) or BULLET_START_RE.match(curr.text):
             merged.append(curr)
             continue
-        if CAPTION_RE.match(prev.text) and (curr.y0 - prev.y1) > max(4.0, est_line_h * 0.45):
+        if CAPTION_RE.match(prev.text) and gap_y > max(4.0, est_line_h * 0.45):
             merged.append(curr)
             continue
 
@@ -375,10 +427,42 @@ def _merge_shattered_blocks(
             and (abs(prev.x0 - curr.x0) <= 32.0 or abs(prev.x1 - curr.x1) <= 32.0)
         )
         if not same_col:
+            # Handle same-page cross-column paragraph continuation (bottom of left col -> top of right col)
+            is_cross_col_jump = curr.x0 >= prev.x1 - 4.0 and curr.y0 < prev.y0
+            if is_cross_col_jump and not CAPTION_RE.match(prev.text):
+                prev_ends_hyphen = prev.text.rstrip().endswith("-")
+                prev_ended = bool(TERMINAL_PUNCT_RE.search(prev.text))
+                curr_cont_char = bool(curr.text) and (
+                    curr.text[0].islower() or curr.text[0] in ",;)]"
+                )
+                same_body_font = abs(prev.avg_font_size - curr.avg_font_size) <= max(
+                    1.5, body_median * 0.15
+                )
+                not_footnote = prev.avg_font_size >= body_median * 0.90 and curr.avg_font_size >= body_median * 0.90
+                if (
+                    same_body_font
+                    and not_footnote
+                    and (prev_ends_hyphen or (not prev_ended and curr_cont_char))
+                ):
+                    combined_lines = prev.lines + curr.lines
+                    disp = join_lines_display(combined_lines)
+                    norm = normalize_text(disp)
+                    prev.lines = combined_lines
+                    prev.bboxes = prev.bboxes + curr.bboxes
+                    prev.x0 = min(prev.x0, curr.x0)
+                    prev.y0 = min(prev.y0, curr.y0)
+                    prev.x1 = max(prev.x1, curr.x1)
+                    prev.y1 = max(prev.y1, curr.y1)
+                    prev.font_names |= curr.font_names
+                    prev.math_font_chars += curr.math_font_chars
+                    prev.bold_chars += curr.bold_chars
+                    prev.total_chars += curr.total_chars
+                    prev.text = disp
+                    prev.norm_text = norm
+                    continue
             merged.append(curr)
             continue
 
-        gap_y = curr.y0 - prev.y1
         # Do not merge if curr is far above prev (different column!) or far below prev (new section/paragraph)
         if gap_y < -est_line_h * 1.5 or gap_y > est_line_h * 0.95:
             merged.append(curr)
@@ -417,6 +501,73 @@ def _merge_shattered_blocks(
 
         merged.append(curr)
     return merged
+
+
+def _merge_cross_page_paragraphs(
+    per_page_paras: list[list[ExtractedParagraph]], body_median: float
+) -> list[ExtractedParagraph]:
+    """Merge paragraphs split mid-sentence across adjacent page breaks (tagging continuation bboxes with page)."""
+    for p_idx in range(len(per_page_paras) - 1):
+        curr_page_list = per_page_paras[p_idx]
+        next_page_list = per_page_paras[p_idx + 1]
+        if not curr_page_list or not next_page_list:
+            continue
+
+        # Find the last normal-body paragraph on page P (skip trailing footnotes/captions/other)
+        prev_para: ExtractedParagraph | None = None
+        for cand in reversed(curr_page_list):
+            if cand.kind == "heading":
+                break
+            if cand.kind == "body" and cand.avg_font_size >= body_median * 0.90:
+                prev_para = cand
+                break
+        if prev_para is None or len(prev_para.text) < 40:
+            continue
+
+        prev_ends_hyphen = prev_para.text.rstrip().endswith("-")
+        prev_incomplete = not bool(TERMINAL_PUNCT_RE.search(prev_para.text))
+        if not (prev_ends_hyphen or prev_incomplete):
+            continue
+
+        # Find the first normal-body paragraph on page P+1 (skip leading figures/captions/other)
+        next_idx: int | None = None
+        for idx, cand in enumerate(next_page_list):
+            if cand.kind == "heading":
+                break
+            if cand.kind == "body" and cand.avg_font_size >= body_median * 0.90:
+                next_idx = idx
+                break
+        if next_idx is None:
+            continue
+
+        next_para = next_page_list[next_idx]
+        if BULLET_START_RE.match(next_para.text):
+            continue
+        if abs(prev_para.avg_font_size - next_para.avg_font_size) > max(1.5, body_median * 0.15):
+            continue
+
+        next_cont_char = bool(next_para.text) and (
+            next_para.text[0].islower() or next_para.text[0] in ",;)]"
+        )
+        if not (prev_ends_hyphen or next_cont_char):
+            continue
+
+        merged_txt = join_lines_display([prev_para.text, next_para.text])
+        merged_norm = normalize_text(merged_txt)
+        prev_para.text = merged_txt
+        prev_para.norm_text = merged_norm
+        prev_para.text_hash = text_sha256(merged_norm)
+        # Preserve explicit page number as 5th element on continuation bboxes from next page
+        tagged_next_bboxes = [
+            [b[0], b[1], b[2], b[3], next_para.page] if len(b) == 4 else list(b)
+            for b in next_para.bboxes
+        ]
+        prev_para.bboxes = prev_para.bboxes + tagged_next_bboxes
+        if next_para.has_formula:
+            prev_para.has_formula = 1
+        next_page_list.pop(next_idx)
+
+    return [p for page_list in per_page_paras for p in page_list]
 
 
 def extract_paragraphs(
@@ -576,7 +727,7 @@ def extract_paragraphs(
     # Re-merge shattered paragraph blocks (e.g. inline math/font switches) before final classification
     merged_pages = [_merge_shattered_blocks(pbs, body_median) for pbs in ordered_pages]
 
-    paragraphs: list[ExtractedParagraph] = []
+    per_page_paras: list[list[ExtractedParagraph]] = []
     ord_counter = 0
     inferred_title = ""
     inferred_title_font = 0.0
@@ -639,7 +790,9 @@ def extract_paragraphs(
             page_paras.append(ep)
             ord_counter += 1
 
-        paragraphs.extend(page_paras)
+        per_page_paras.append(page_paras)
+
+    paragraphs = _merge_cross_page_paragraphs(per_page_paras, body_median)
 
     # Re-index ord sequentially after any merges
     for idx, p in enumerate(paragraphs):

@@ -147,7 +147,80 @@ export interface PageRelativeRect {
   height: number;
 }
 
-function findQuoteRangeInTextLayer(textContainer: HTMLElement, quote: string): Range | null {
+export interface QuoteMatchHint {
+  /** Client coordinates (e.g. click/double-click pointer) to disambiguate repeated words on a page. */
+  clientPoint?: { x: number; y: number };
+  /** Page element + scale + paragraph bboxes (in PDF points) to keep match strictly inside target paragraph. */
+  pageEl?: HTMLElement;
+  scale?: number;
+  bboxes?: number[][];
+}
+
+function buildRangeFromCharMap(
+  charMap: Array<{ node: Text; offset: number }>,
+  matchIdx: number,
+  matchLen: number
+): Range | null {
+  const startEntry = charMap[matchIdx];
+  const endEntry = charMap[Math.min(charMap.length - 1, matchIdx + matchLen - 1)];
+  if (!startEntry || !endEntry) return null;
+  try {
+    const range = document.createRange();
+    range.setStart(startEntry.node, startEntry.offset);
+    range.setEnd(
+      endEntry.node,
+      Math.min((endEntry.node.nodeValue || "").length, endEntry.offset + 1)
+    );
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+function scoreRangeAgainstHint(range: Range, hint?: QuoteMatchHint): number {
+  if (!hint) return 0;
+  const r = range.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return Infinity;
+  const cx = (r.left + r.right) / 2;
+  const cy = (r.top + r.bottom) / 2;
+
+  if (hint.clientPoint) {
+    const dx =
+      hint.clientPoint.x < r.left
+        ? r.left - hint.clientPoint.x
+        : hint.clientPoint.x > r.right
+          ? hint.clientPoint.x - r.right
+          : 0;
+    const dy =
+      hint.clientPoint.y < r.top
+        ? r.top - hint.clientPoint.y
+        : hint.clientPoint.y > r.bottom
+          ? hint.clientPoint.y - r.bottom
+          : 0;
+    return Math.hypot(dx, dy);
+  }
+
+  if (hint.pageEl && hint.scale && hint.bboxes && hint.bboxes.length > 0) {
+    const pageRect = hint.pageEl.getBoundingClientRect();
+    const px = (cx - pageRect.left) / hint.scale;
+    const py = (cy - pageRect.top) / hint.scale;
+    let best = Infinity;
+    for (const bb of hint.bboxes) {
+      const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
+      const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
+      const d = Math.hypot(dx, dy);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+  return 0;
+}
+
+function findQuoteRangeInTextLayer(
+  textContainer: HTMLElement,
+  quote: string,
+  hint?: QuoteMatchHint
+): Range | null {
   const targetNorm = normalizeSpaces(quote).toLowerCase();
   if (!targetNorm) return null;
 
@@ -190,50 +263,98 @@ function findQuoteRangeInTextLayer(textContainer: HTMLElement, quote: string): R
   }
 
   const fullNorm = normChars.join("");
-  let matchIdx = fullNorm.indexOf(targetNorm);
-  let matchLen = targetNorm.length;
 
-  // Fallback for minor hyphenation/ligature differences: match prefix + suffix or first 28 chars
-  if (matchIdx === -1 && targetNorm.length > 24) {
-    const probe = targetNorm.slice(0, 28);
-    const pIdx = fullNorm.indexOf(probe);
-    if (pIdx !== -1) {
-      matchIdx = pIdx;
-      const tail = targetNorm.slice(-18);
-      const tIdx = fullNorm.indexOf(tail, pIdx + probe.length - 4);
-      if (tIdx !== -1 && tIdx - pIdx < targetNorm.length + 40) {
-        matchLen = tIdx + tail.length - pIdx;
+  // Collect all exact occurrences and pick the one closest to hint (prevents jumping to wrong paragraph!)
+  const matches: Array<{ idx: number; len: number }> = [];
+  let searchFrom = 0;
+  while (searchFrom <= fullNorm.length - targetNorm.length) {
+    const found = fullNorm.indexOf(targetNorm, searchFrom);
+    if (found === -1) break;
+    matches.push({ idx: found, len: targetNorm.length });
+    searchFrom = found + Math.max(1, targetNorm.length);
+    if (matches.length >= 40) break;
+  }
+
+  // Fallback for minor hyphenation/ligature differences OR cross-page quotes (prefix on page N / suffix on page N+1)
+  if (matches.length === 0 && targetNorm.length > 20) {
+    const probeLen = Math.min(28, targetNorm.length);
+    const headProbe = targetNorm.slice(0, probeLen);
+    const hIdx = fullNorm.indexOf(headProbe);
+    if (hIdx !== -1) {
+      const tail = targetNorm.slice(-Math.min(18, targetNorm.length));
+      const tIdx = fullNorm.indexOf(tail, hIdx + headProbe.length - 4);
+      if (tIdx !== -1 && tIdx - hIdx < targetNorm.length + 40) {
+        matches.push({ idx: hIdx, len: tIdx + tail.length - hIdx });
       } else {
-        matchLen = Math.min(targetNorm.length, fullNorm.length - pIdx);
+        // Cross-page first half: expand from headProbe while words match targetNorm
+        let endIdx = hIdx + headProbe.length;
+        const maxEnd = Math.min(fullNorm.length, hIdx + targetNorm.length + 24);
+        const targetWords = targetNorm.split(" ");
+        for (let w = 4; w <= targetWords.length; w++) {
+          const seg = targetWords.slice(Math.max(0, w - 3), w).join(" ");
+          if (seg.length < 6) continue;
+          const pos = fullNorm.indexOf(seg, endIdx - Math.min(24, seg.length));
+          if (pos !== -1 && pos <= maxEnd && pos - endIdx < 60) {
+            endIdx = Math.max(endIdx, pos + seg.length);
+          } else if (pos === -1 && w > 8) {
+            break;
+          }
+        }
+        matches.push({ idx: hIdx, len: endIdx - hIdx });
+      }
+    } else {
+      // Cross-page second half: match tailProbe at end of quote on page N+1 and walk backward
+      const tailProbe = targetNorm.slice(-probeLen);
+      const tIdx = fullNorm.indexOf(tailProbe);
+      if (tIdx !== -1) {
+        let startIdx = tIdx;
+        const endIdx = tIdx + tailProbe.length;
+        const targetWords = targetNorm.split(" ");
+        for (let w = targetWords.length - 4; w >= 0; w--) {
+          const seg = targetWords.slice(w, Math.min(targetWords.length, w + 3)).join(" ");
+          if (seg.length < 6) continue;
+          const searchStart = Math.max(0, startIdx - 60);
+          const pos = fullNorm.indexOf(seg, searchStart);
+          if (pos !== -1 && pos < startIdx) {
+            startIdx = pos;
+          } else if (pos === -1 && targetWords.length - w > 8) {
+            break;
+          }
+        }
+        matches.push({ idx: startIdx, len: endIdx - startIdx });
       }
     }
   }
 
-  if (matchIdx === -1) return null;
-
-  const startEntry = charMap[matchIdx];
-  const endEntry = charMap[Math.min(charMap.length - 1, matchIdx + matchLen - 1)];
-  if (!startEntry || !endEntry) return null;
-
-  try {
-    const range = document.createRange();
-    range.setStart(startEntry.node, startEntry.offset);
-    range.setEnd(
-      endEntry.node,
-      Math.min((endEntry.node.nodeValue || "").length, endEntry.offset + 1)
-    );
-    return range;
-  } catch {
-    return null;
+  if (matches.length === 0) return null;
+  if (matches.length === 1 || !hint) {
+    return buildRangeFromCharMap(charMap, matches[0].idx, matches[0].len);
   }
+
+  let bestRange: Range | null = null;
+  let bestScore = Infinity;
+  for (const m of matches) {
+    const rng = buildRangeFromCharMap(charMap, m.idx, m.len);
+    if (!rng) continue;
+    const sc = scoreRangeAgainstHint(rng, hint);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestRange = rng;
+    }
+  }
+  return bestRange;
 }
 
 /**
  * Visually snap the browser's active text selection to `quote` inside `textContainer`
  * so the highlighted selection matches the snapped word/sentence/paragraph cleanly.
  */
-export function snapDomSelectionToQuote(textContainer: HTMLElement, quote: string): void {
-  const range = findQuoteRangeInTextLayer(textContainer, quote);
+export function snapDomSelectionToQuote(
+  textContainer: HTMLElement,
+  quote: string,
+  hint?: QuoteMatchHint
+): void {
+  const range = findQuoteRangeInTextLayer(textContainer, quote, hint);
   if (!range) return;
   const sel = window.getSelection();
   if (!sel) return;
@@ -248,9 +369,10 @@ export function snapDomSelectionToQuote(textContainer: HTMLElement, quote: strin
 export function findQuoteRectsInTextLayer(
   textContainer: HTMLElement,
   pageEl: HTMLElement,
-  quote: string
+  quote: string,
+  hint?: QuoteMatchHint
 ): PageRelativeRect[] {
-  const range = findQuoteRangeInTextLayer(textContainer, quote);
+  const range = findQuoteRangeInTextLayer(textContainer, quote, hint);
   if (!range) return [];
   try {
     const pageRect = pageEl.getBoundingClientRect();

@@ -35,6 +35,20 @@ const PAGE_GAP = 16;
 const DEFAULT_PAGE_W = 595;
 const DEFAULT_PAGE_H = 842;
 
+/** Return the page number a bbox belongs to (5th element for cross-page continuations, else defaultPage). */
+function getBboxPage(bb: number[], defaultPage: number): number {
+  return bb.length >= 5 && Number.isFinite(bb[4]) ? Math.round(bb[4]) : defaultPage;
+}
+
+/** Return only the bboxes that lie on `targetPage`. */
+function filterBboxesForPage(
+  bboxes: number[][],
+  defaultPage: number,
+  targetPage: number
+): number[][] {
+  return bboxes.filter((bb) => getBboxPage(bb, defaultPage) === targetPage);
+}
+
 export interface ReaderHandle {
   jumpToPosition: (
     page: number,
@@ -171,19 +185,6 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         endOfContent.className = "endOfContent";
         textContainer.appendChild(endOfContent);
         setTextLayerVersion((v) => v + 1);
-
-        // Apply span-level highlight when activeHighlight quote matches spans on this page (§9.2)
-        if (activeHighlight && activeHighlight.page === pageNumber && activeHighlight.quote) {
-          const normQuote = activeHighlight.quote.replace(/\s+/g, " ").trim().toLowerCase();
-          const probe = normQuote.slice(0, 28);
-          const spans = Array.from(textContainer.querySelectorAll("span"));
-          spans.forEach((sp) => {
-            const st = (sp.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-            if (st.length >= 4 && (normQuote.includes(st) || (probe && st.includes(probe)))) {
-              sp.classList.add("pb-span-highlight");
-            }
-          });
-        }
       } catch (err) {
         if (!cancelled) {
           const errName = (err as { name?: string })?.name;
@@ -213,7 +214,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         }
       }
     };
-  }, [pdfDoc, pageNumber, scale, isNearViewport, forceFailRender, activeHighlight]);
+  }, [pdfDoc, pageNumber, scale, isNearViewport, forceFailRender]);
 
   // Compute exact highlight rectangles for user marks on this page (word / sentence / paragraph)
   useEffect(() => {
@@ -226,12 +227,17 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
     const computed: Array<{ note: NoteItem; rects: PageRelativeRect[] }> = [];
     for (const note of pageMarks) {
       if (!note.anchor_valid) continue;
+      const bboxesOnPage = filterBboxesForPage(note.relocated_bboxes, note.page, pageNumber);
       let rects: PageRelativeRect[] = [];
       if (textContainer && pageEl) {
-        rects = findQuoteRectsInTextLayer(textContainer, pageEl, note.quote);
+        rects = findQuoteRectsInTextLayer(textContainer, pageEl, note.quote, {
+          pageEl,
+          scale,
+          bboxes: bboxesOnPage,
+        });
       }
-      if (!rects.length && note.relocated_bboxes.length > 0) {
-        rects = note.relocated_bboxes.map((bb) => ({
+      if (!rects.length && bboxesOnPage.length > 0) {
+        rects = bboxesOnPage.map((bb) => ({
           left: bb[0] * scale,
           top: bb[1] * scale,
           width: Math.max(6, (bb[2] - bb[0]) * scale),
@@ -243,9 +249,13 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
       }
     }
     setMarkRects(computed);
-  }, [isNearViewport, pageMarks, scale, textLayerVersion]);
+  }, [isNearViewport, pageMarks, pageNumber, scale, textLayerVersion]);
 
-  const pageHighlight = activeHighlight && activeHighlight.page === pageNumber ? activeHighlight : null;
+  const pageHighlightBboxes = useMemo(() => {
+    if (!activeHighlight) return [];
+    return filterBboxesForPage(activeHighlight.bboxes, activeHighlight.page, pageNumber);
+  }, [activeHighlight, pageNumber]);
+  const hasPageHighlight = pageHighlightBboxes.length > 0;
 
   return (
     <div
@@ -303,8 +313,8 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         <>
           <canvas ref={canvasRef} style={{ display: "block" }} />
 
-          {/* Layer 1: paragraph bbox highlights (§9.2) */}
-          {pageHighlight?.bboxes.map((bb, i) => (
+          {/* Layer 1: paragraph bbox highlights (§9.2, supports cross-page paragraphs cleanly) */}
+          {pageHighlightBboxes.map((bb, i) => (
             <div
               key={`hl-${i}`}
               className="pb-bbox-highlight"
@@ -318,15 +328,15 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
           ))}
 
           {/* Layer 2: accessible & verifiable quote highlight marker (§9.2, T-32) */}
-          {pageHighlight && pageHighlight.bboxes.length > 0 && (
+          {hasPageHighlight && activeHighlight && activeHighlight.page === pageNumber && (
             <div
               data-testid="pb-active-highlight"
               style={{
                 position: "absolute",
-                left: `${pageHighlight.bboxes[0][0] * scale}px`,
-                top: `${pageHighlight.bboxes[0][1] * scale}px`,
-                width: `${Math.max(8, (pageHighlight.bboxes[0][2] - pageHighlight.bboxes[0][0]) * scale)}px`,
-                height: `${Math.max(8, (pageHighlight.bboxes[0][3] - pageHighlight.bboxes[0][1]) * scale)}px`,
+                left: `${pageHighlightBboxes[0][0] * scale}px`,
+                top: `${pageHighlightBboxes[0][1] * scale}px`,
+                width: `${Math.max(8, (pageHighlightBboxes[0][2] - pageHighlightBboxes[0][0]) * scale)}px`,
+                height: `${Math.max(8, (pageHighlightBboxes[0][3] - pageHighlightBboxes[0][1]) * scale)}px`,
                 background: "rgba(234, 179, 8, 0.22)",
                 pointerEvents: "none",
                 color: "transparent",
@@ -335,7 +345,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
                 zIndex: 1,
               }}
             >
-              {pageHighlight.quote ?? ""}
+              {activeHighlight.quote ?? ""}
             </div>
           )}
 
@@ -391,38 +401,41 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
           )}
 
           {/* Keyboard-focusable paragraph overlays for J/K/Enter flow (§9.5, T-45) */}
-          {pageParagraphs.map((p) => {
-            if (!p.bboxes.length) return null;
-            const minX = Math.min(...p.bboxes.map((b) => b[0]));
-            const minY = Math.min(...p.bboxes.map((b) => b[1]));
-            const maxX = Math.max(...p.bboxes.map((b) => b[2]));
-            const maxY = Math.max(...p.bboxes.map((b) => b[3]));
-            const isFocused = focusedParaId === p.id;
-            return (
-              <div
-                key={p.id}
-                role="button"
-                tabIndex={isFocused ? 0 : -1}
-                aria-label={`第 ${pageNumber} 页段落：${p.text.slice(0, 40)}`}
-                data-paragraph-id={p.id}
-                className="pb-para-focus-ring"
-                onFocus={() => onFocusPara(p.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onActivatePara(p);
-                  }
-                }}
-                style={{
-                  left: `${minX * scale - 2}px`,
-                  top: `${minY * scale - 2}px`,
-                  width: `${Math.max(16, (maxX - minX) * scale + 4)}px`,
-                  height: `${Math.max(16, (maxY - minY) * scale + 4)}px`,
-                }}
-              />
-            );
-          })}
+          {pageParagraphs
+            .filter((p) => p.page === pageNumber)
+            .map((p) => {
+              const bboxesOnPage = filterBboxesForPage(p.bboxes, p.page, pageNumber);
+              if (!bboxesOnPage.length) return null;
+              const minX = Math.min(...bboxesOnPage.map((b) => b[0]));
+              const minY = Math.min(...bboxesOnPage.map((b) => b[1]));
+              const maxX = Math.max(...bboxesOnPage.map((b) => b[2]));
+              const maxY = Math.max(...bboxesOnPage.map((b) => b[3]));
+              const isFocused = focusedParaId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  role="button"
+                  tabIndex={isFocused ? 0 : -1}
+                  aria-label={`第 ${pageNumber} 页段落：${p.text.slice(0, 40)}`}
+                  data-paragraph-id={p.id}
+                  className="pb-para-focus-ring"
+                  onFocus={() => onFocusPara(p.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onActivatePara(p);
+                    }
+                  }}
+                  style={{
+                    left: `${minX * scale - 2}px`,
+                    top: `${minY * scale - 2}px`,
+                    width: `${Math.max(16, (maxX - minX) * scale + 4)}px`,
+                    height: `${Math.max(16, (maxY - minY) * scale + 4)}px`,
+                  }}
+                />
+              );
+            })}
 
           <div ref={textLayerRef} className="textLayer" />
         </>
@@ -511,11 +524,13 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     singleKeyEnabled,
     doubleClickUnit,
     activeHighlight,
+    selection,
     pinnedSelection,
     returnPosition,
     setViewportPosition,
     setScaleState,
     clearReturnPosition,
+    setActiveHighlight,
     setSelection,
     setPinnedSelection,
   } = useAppStore();
@@ -891,13 +906,19 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     clearReturnPosition,
   ]);
 
-  // Group paragraphs and user marks by page for O(1) lookup
+  // Group paragraphs and user marks by EVERY page covered by their bboxes (supports cross-page continuations)
   const paragraphsByPage = useMemo(() => {
     const map = new Map<number, ParagraphItem[]>();
     for (const p of paragraphs) {
-      const list = map.get(p.page);
-      if (list) list.push(p);
-      else map.set(p.page, [p]);
+      const pages = new Set<number>([p.page]);
+      for (const bb of p.bboxes) {
+        pages.add(getBboxPage(bb, p.page));
+      }
+      for (const pg of pages) {
+        const list = map.get(pg);
+        if (list) list.push(p);
+        else map.set(pg, [p]);
+      }
     }
     return map;
   }, [paragraphs]);
@@ -906,9 +927,15 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     const map = new Map<number, NoteItem[]>();
     for (const n of notes) {
       if (!n.anchor_valid) continue;
-      const list = map.get(n.page);
-      if (list) list.push(n);
-      else map.set(n.page, [n]);
+      const pages = new Set<number>([n.page]);
+      for (const bb of n.relocated_bboxes) {
+        pages.add(getBboxPage(bb, n.page));
+      }
+      for (const pg of pages) {
+        const list = map.get(pg);
+        if (list) list.push(n);
+        else map.set(pg, [n]);
+      }
     }
     return map;
   }, [notes]);
@@ -1042,7 +1069,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         let best: ParagraphItem | undefined;
         let bestDist = Infinity;
         for (const p of pageParas) {
-          for (const bb of p.bboxes) {
+          for (const bb of filterBboxesForPage(p.bboxes, p.page, pageNum)) {
             const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
             const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
             const d = Math.hypot(dx, dy);
@@ -1099,14 +1126,20 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       // Triple-click snaps to full paragraph; normal drag preserves user's exact selection!
       let selectedText = rawText;
       let activeUnit: SelectionUnit | undefined = undefined;
+      const snapHint = {
+        clientPoint: dragCtx ? { x: dragCtx.x, y: dragCtx.y } : { x: e.clientX, y: e.clientY },
+        pageEl: pageRegion,
+        scale: effectiveScale,
+        bboxes: matchedPara ? filterBboxesForPage(matchedPara.bboxes, matchedPara.page, pageNum) : undefined,
+      };
       if (e.detail >= 3) {
         selectedText = candidates.paragraph || rawText;
         activeUnit = "paragraph";
-        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText);
+        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText, snapHint);
       } else if (isRunawayJump) {
         selectedText = candidates.sentence || rawText;
         activeUnit = "sentence";
-        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText);
+        if (textLayerEl) snapDomSelectionToQuote(textLayerEl, selectedText, snapHint);
       }
 
       const finalSel = window.getSelection();
@@ -1129,6 +1162,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       }
 
       onDismissMark();
+      setActiveHighlight(null);
       setPinnedSelection(null);
       void resolveAndOpenToolbar(
         pageNum,
@@ -1146,6 +1180,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       doubleClickUnit,
       paragraphsByPage,
       resolveAndOpenToolbar,
+      setActiveHighlight,
       setPinnedSelection,
       onDismissMark,
     ]
@@ -1173,7 +1208,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       let matchedPara: ParagraphItem | undefined;
       let bestDist = Infinity;
       for (const p of pageParas) {
-        for (const bb of p.bboxes) {
+        for (const bb of filterBboxesForPage(p.bboxes, p.page, pageNum)) {
           const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
           const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
           const d = Math.hypot(dx, dy);
@@ -1207,7 +1242,12 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       const snappedUnit = doubleClickUnit;
       const snappedText = candidates[snappedUnit] || seedText;
 
-      snapDomSelectionToQuote(textLayerEl, snappedText);
+      snapDomSelectionToQuote(textLayerEl, snappedText, {
+        clientPoint: { x: e.clientX, y: e.clientY },
+        pageEl: pageRegion,
+        scale: effectiveScale,
+        bboxes: matchedPara ? filterBboxesForPage(matchedPara.bboxes, matchedPara.page, pageNum) : undefined,
+      });
 
       const finalSel = window.getSelection();
       const finalRange = finalSel && finalSel.rangeCount > 0 ? finalSel.getRangeAt(0) : null;
@@ -1226,6 +1266,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       }
 
       onDismissMark();
+      setActiveHighlight(null);
       setPinnedSelection(null);
       void resolveAndOpenToolbar(
         pageNum,
@@ -1243,6 +1284,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       doubleClickUnit,
       paragraphsByPage,
       resolveAndOpenToolbar,
+      setActiveHighlight,
       setPinnedSelection,
       onDismissMark,
     ]
@@ -1434,10 +1476,22 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           const isNear = Math.abs(pageNum - currentPage) <= 1;
           const forceFail =
             forcedFailPage === pageNum && !recoveredFailPages.has(pageNum);
-          const pinnedOnPage =
-            pinnedSelection && pinnedSelection.anchor.page === pageNum
-              ? pinnedSelection.bboxes
+          const pinnedOnPage = pinnedSelection
+            ? filterBboxesForPage(pinnedSelection.bboxes, pinnedSelection.anchor.page, pageNum)
+            : [];
+          // If user selected a cross-page paragraph, also show its continuation lines on the adjacent page!
+          const crossPageSelBboxes =
+            !pinnedOnPage.length &&
+            selection?.unit === "paragraph" &&
+            selection.anchor
+              ? (() => {
+                  const sp = paragraphs.find((p) => p.id === selection.anchor?.paragraph_id);
+                  if (!sp || pageNum === selection.page) return [];
+                  return filterBboxesForPage(sp.bboxes, sp.page, pageNum);
+                })()
               : [];
+          const combinedPinnedOnPage =
+            pinnedOnPage.length > 0 ? pinnedOnPage : crossPageSelBboxes;
 
           return (
             <PdfPageSlot
@@ -1459,7 +1513,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               onFocusPara={setFocusedParaId}
               onActivatePara={handleActivatePara}
               activeHighlight={activeHighlight}
-              pinnedBboxes={pinnedOnPage}
+              pinnedBboxes={combinedPinnedOnPage}
             />
           );
         })

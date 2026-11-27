@@ -1458,7 +1458,20 @@ export function App(): React.ReactElement {
                       const tl = document.querySelector<HTMLElement>(
                         `[data-testid="pb-pdf-page-${pageNum}"] .textLayer`
                       );
-                      if (tl) snapDomSelectionToQuote(tl, nextText);
+                      if (tl) {
+                        snapDomSelectionToQuote(
+                          tl,
+                          nextText,
+                          rect
+                            ? {
+                                clientPoint: {
+                                  x: rect.left,
+                                  y: (rect.top + rect.bottom) / 2,
+                                },
+                              }
+                            : undefined
+                        );
+                      }
                       setSelection({
                         ...selection,
                         text: nextText,

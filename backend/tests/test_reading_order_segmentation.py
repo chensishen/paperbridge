@@ -24,17 +24,17 @@ def _make_two_col_sample_pdf() -> bytes:
         rotate=90,
     )
 
-    # Centered full-width title + centered subtitle
+    # Centered full-width 2-line title (same font size & bold -> should merge into 1 title paragraph)
     page.insert_text(
         fitz.Point(110, 82),
         "Accurate Layout Segmentation for Academic Papers",
-        fontsize=16,
+        fontsize=15,
         fontname="hebo",
     )
     page.insert_text(
-        fitz.Point(215, 106),
+        fitz.Point(195, 100),
         "With Configurable Reading Order",
-        fontsize=13,
+        fontsize=15,
         fontname="hebo",
     )
 
@@ -77,9 +77,12 @@ def test_extract_reading_order_modes_and_segmentation() -> None:
     pdf_bytes = _make_two_col_sample_pdf()
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
-        # 1) Auto mode: filters vertical watermark, keeps title/subtitle first, separates heading, reads left col then right col
+        # 1) Auto mode: filters vertical watermark, merges 2-line title, separates heading, reads left col then right col
         title, paras_auto = extract_paragraphs(doc, reading_order="auto")
-        assert "Accurate Layout Segmentation" in title
+        assert (
+            title
+            == "Accurate Layout Segmentation for Academic Papers With Configurable Reading Order"
+        )
         texts_auto = [p.text for p in paras_auto]
         assert not any("arXiv:2401.99999v1" in t for t in texts_auto)
         heading_matches = [p for p in paras_auto if p.text.strip() == "1 Introduction"]
@@ -189,3 +192,77 @@ def test_import_with_reading_order_and_reparse_preserves_notes(tmp_path: Path) -
         assert notes_after[0]["id"] == note_id
         assert notes_after[0]["annotation"] == "Important column note"
         assert notes_after[0]["anchor_valid"] is True
+
+
+def test_cross_column_and_cross_page_paragraph_merge_and_anchor(tmp_path: Path) -> None:
+    """Paragraphs split mid-sentence across columns or across page breaks merge into one unified paragraph."""
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text(fitz.Point(120, 72), "Cross Boundary Merging Study", fontsize=15, fontname="hebo")
+    p1.insert_textbox(
+        fitz.Rect(60, 680, 275, 765),
+        "A distinctive feature of this model is its unified architecture. There is mini-",
+        fontsize=10,
+    )
+    p1.insert_textbox(
+        fitz.Rect(320, 120, 535, 220),
+        "mal difference between pre-training and downstream heads across benchmarks.",
+        fontsize=10,
+    )
+    p1.insert_textbox(
+        fitz.Rect(320, 660, 535, 765),
+        "In this paper, we improve pre-training by predicting the vocabulary id of the masked",
+        fontsize=10,
+    )
+
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_textbox(
+        fitz.Rect(60, 80, 275, 190),
+        "word based only on its bidirectional context across every transformer layer.",
+        fontsize=10,
+    )
+    p2.insert_textbox(
+        fitz.Rect(60, 230, 275, 320),
+        "A separate paragraph on page two discusses evaluation datasets and ablation results.",
+        fontsize=10,
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    app = make_test_app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/papers/import",
+            files={"file": ("cross_boundary.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert resp.status_code == 202
+        job = wait_for_job(client, resp.json()["job_id"])
+        assert job["status"] == "succeeded"
+        paper_id = job["result"]["paper_id"]
+
+        paras = client.get(f"/api/papers/{paper_id}/paragraphs").json()["paragraphs"]
+
+        # Same-page cross-column merge de-hyphenates mini- + mal -> minimal
+        cross_col = [p for p in paras if "There is minimal difference" in p["text"]]
+        assert len(cross_col) == 1
+        assert cross_col[0]["page"] == 1
+
+        # Cross-page merge combines page 1 bottom-right + page 2 top-left and tags page 2 bboxes
+        cross_page = [
+            p
+            for p in paras
+            if "vocabulary id of the masked word based only on its bidirectional context" in p["text"]
+        ]
+        assert len(cross_page) == 1
+        assert cross_page[0]["page"] == 1
+        pages_covered = {bb[4] if len(bb) >= 5 else cross_page[0]["page"] for bb in cross_page[0]["bboxes"]}
+        assert pages_covered == {1, 2}
+
+        # Selecting text on page 2 inside the cross-page continuation still resolves cleanly!
+        anchor_resp = client.post(
+            f"/api/papers/{paper_id}/anchors/resolve",
+            json={"page": 2, "text": "word based only on its bidirectional context"},
+        )
+        assert anchor_resp.status_code == 200
+        assert anchor_resp.json()["anchor"]["paragraph_id"] == cross_page[0]["id"]
+
