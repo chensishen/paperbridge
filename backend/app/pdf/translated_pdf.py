@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 import pymupdf as fitz
+
+
+def _clean_zh_for_pdf(text: str) -> str:
+    """Collapse stray mid-sentence newlines from MT/PDF extraction so Chinese wraps smoothly."""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    # Join CJK-adjacent newlines without introducing awkward spaces, keep space around ASCII tokens
+    cleaned = re.sub(r"(?<=[\u4e00-\u9fff，。；：！？、）》」])\s*\n+\s*(?=[\u4e00-\u9fff（《「])", "", cleaned)
+    cleaned = re.sub(r"\s*\n+\s*", " ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
 
 # Module-level cached CJK font and content-addressed LRU cache for instant repeat serves
 _CJK_FONT_LOCK = threading.Lock()
@@ -264,26 +275,45 @@ def render_translated_pdf(
                         ref_lh = max(avg_lh, steps[len(steps) // 2] * 0.94)
 
                 if kind == "heading":
-                    base_pt = max(11.5, min(17.5, ref_lh * 0.98))
+                    base_pt = max(12.0, min(18.0, ref_lh * 1.02))
                     lh = 1.18
                     color = (0.04, 0.08, 0.18)
                 elif kind == "caption":
-                    base_pt = max(9.0, min(11.0, ref_lh * 0.88))
+                    base_pt = max(9.4, min(11.2, ref_lh * 0.90))
                     lh = 1.20
                     color = (0.14, 0.18, 0.25)
                 else:
-                    base_pt = max(10.0, min(12.2, ref_lh * 0.92))
+                    base_pt = max(10.5, min(12.6, ref_lh * 0.96))
                     lh = 1.22
                     color = (0.06, 0.09, 0.16)
 
-                # Give slight vertical breathing room so single-line headings/short lines keep full readable size
+                clean_txt = _clean_zh_for_pdf(part_txt)
+                # For single-line headings, allow horizontal & slight vertical breathing room so headings never shrink tiny
+                fit_x1 = draw_rect.x1
+                fit_y1 = min(pg_rect.y1 - 2.0, draw_rect.y1 + 4.5)
+                if kind == "heading" and len(seg_lines) == 1:
+                    col_limit = pg_rect.width * 0.48 if draw_rect.x1 < pg_rect.width * 0.50 else pg_rect.x1 - 24.0
+                    # Only expand right if no other translated box occupies the same horizontal band to the right
+                    same_row_right = [
+                        other_r.x0 - 4.0
+                        for other_r, _, _, _ in ops
+                        if other_r is not rect
+                        and other_r.x0 >= draw_rect.x1 - 2.0
+                        and other_r.y0 < draw_rect.y1 + 4.0
+                        and other_r.y1 > draw_rect.y0 - 4.0
+                    ]
+                    max_right = min(same_row_right) if same_row_right else col_limit
+                    if max_right > fit_x1:
+                        fit_x1 = min(max_right, max(fit_x1, draw_rect.x0 + max(draw_rect.width * 1.5, 160.0)))
+                    fit_y1 = min(pg_rect.y1 - 2.0, draw_rect.y1 + 7.0)
+
                 fit_rect = fitz.Rect(
                     draw_rect.x0,
-                    max(pg_rect.y0 + 1.0, draw_rect.y0 - 0.5),
-                    draw_rect.x1,
-                    min(pg_rect.y1 - 2.0, draw_rect.y1 + 4.0),
+                    max(pg_rect.y0 + 1.0, draw_rect.y0 - 0.8),
+                    fit_x1,
+                    fit_y1,
                 )
-                tw = _fit_textwriter(pg_rect, fit_rect, part_txt, font_cjk, base_pt, lh, color)
+                tw = _fit_textwriter(pg_rect, fit_rect, clean_txt, font_cjk, base_pt, lh, color)
                 text_writers.append(tw)
 
             shape.finish(color=None, fill=(1, 1, 1))
