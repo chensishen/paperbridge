@@ -24,6 +24,7 @@ export interface ReturnPosition {
 export interface ActiveHighlight {
   page: number;
   paragraphId?: string;
+  chapterId?: string;
   bboxes: number[][];
   quote?: string;
   kind?: "default" | "search" | "toc";

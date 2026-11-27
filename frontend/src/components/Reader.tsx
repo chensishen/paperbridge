@@ -60,6 +60,7 @@ export interface ReaderHandle {
   ) => void;
   applyZoom: (target: number | "fit") => void;
   getEffectiveScale: () => number;
+  getPageHeight: () => number;
 }
 
 interface ReaderProps {
@@ -953,8 +954,9 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       jumpToPosition,
       applyZoom,
       getEffectiveScale: () => effectiveScale,
+      getPageHeight: () => pageDims.height || DEFAULT_PAGE_H,
     }),
-    [jumpToPosition, applyZoom, effectiveScale]
+    [jumpToPosition, applyZoom, effectiveScale, pageDims.height]
   );
 
   const handleScroll = useCallback(() => {

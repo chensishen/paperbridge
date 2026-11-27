@@ -165,9 +165,11 @@ export function App(): React.ReactElement {
     liveAnnouncement,
     inlineNavError,
     currentPage,
+    scrollRatio,
     scale,
     scaleMode,
     returnPosition,
+    activeHighlight,
     selection,
     pinnedSelection,
     searchQuery,
@@ -381,9 +383,29 @@ export function App(): React.ReactElement {
   // Determine effective selection anchor (live selection OR pinned selection)
   const effectiveAnchor = selection?.anchor ?? pinnedSelection?.anchor ?? activeAnchorForAsk;
 
-  // Infer active chapter from selection or current reading page (§9.3)
+  // Infer active chapter accurately from TOC highlight, active selection, or current viewport vertical scroll position
   const activeChapter = useMemo(() => {
     if (!chapters.length) return null;
+    if (activeHighlight?.kind === "toc" && activeHighlight.page === currentPage) {
+      const pageH = readerRef.current?.getPageHeight() || 842;
+      const targetY = activeHighlight.bboxes.length
+        ? Math.min(...activeHighlight.bboxes.map((b) => b[1]))
+        : 0;
+      const targetRatio = Math.max(0, Math.min(0.88, (targetY - 56) / pageH));
+      if (!activeHighlight.bboxes.length || Math.abs(scrollRatio - targetRatio) <= 0.28) {
+        if (activeHighlight.chapterId) {
+          const directCh = chapters.find((c) => c.id === activeHighlight.chapterId);
+          if (directCh) return directCh;
+        }
+        if (activeHighlight.paragraphId) {
+          const tocPara = paragraphs.find((p) => p.id === activeHighlight.paragraphId);
+          if (tocPara) {
+            const found = chapters.find((c) => c.id === tocPara.chapter_id);
+            if (found) return found;
+          }
+        }
+      }
+    }
     if (effectiveAnchor) {
       const selPara = paragraphs.find((p) => p.id === effectiveAnchor.paragraph_id);
       if (selPara) {
@@ -391,16 +413,30 @@ export function App(): React.ReactElement {
         if (found) return found;
       }
     }
-    const pagePara = paragraphs.find((p) => p.page === currentPage);
-    if (pagePara) {
-      const found = chapters.find((c) => c.id === pagePara.chapter_id);
+    const pageParas = paragraphs.filter((p) => p.page === currentPage);
+    if (pageParas.length > 0) {
+      const pageH = readerRef.current?.getPageHeight() || 842;
+      const viewportY = scrollRatio * pageH + 84;
+      let visiblePara = pageParas[0];
+      for (const p of pageParas) {
+        const bbsOnPage = p.bboxes.filter(
+          (b) => (b.length >= 5 ? Math.round(b[4]) : p.page) === currentPage
+        );
+        const minY = bbsOnPage.length ? Math.min(...bbsOnPage.map((b) => b[1])) : 0;
+        if (minY <= viewportY) {
+          visiblePara = p;
+        } else {
+          break;
+        }
+      }
+      const found = chapters.find((c) => c.id === visiblePara.chapter_id);
       if (found) return found;
     }
     const covering = chapters.filter(
       (c) => c.page_start <= currentPage && currentPage <= c.page_end
     );
     return covering.length > 0 ? covering[covering.length - 1] : chapters[0];
-  }, [chapters, paragraphs, currentPage, effectiveAnchor]);
+  }, [chapters, paragraphs, currentPage, scrollRatio, activeHighlight, effectiveAnchor]);
 
   // Refresh GET /api/papers/{id}/scopes debounced <= 150ms (spec <= 200ms, §9.7, T-58)
   useEffect(() => {
@@ -811,22 +847,29 @@ export function App(): React.ReactElement {
         paragraphs.find((p) => p.chapter_id === ch.id);
 
       let ratio = 0;
+      const pageH = readerRef.current.getPageHeight() || 842;
       if (targetPara && targetPara.bboxes.length > 0) {
         const startPageBbs = targetPara.bboxes.filter(
           (b) => (b.length >= 5 ? Math.round(b[4]) : targetPara.page) === ch.page_start
         );
         const bbs = startPageBbs.length > 0 ? startPageBbs : targetPara.bboxes;
         const minY = Math.min(...bbs.map((b) => b[1]));
-        ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
+        ratio = Math.max(0, Math.min(0.88, (minY - 56) / pageH));
         setActiveHighlight({
-          page: targetPara.page,
+          page: ch.page_start,
           paragraphId: targetPara.id,
+          chapterId: ch.id,
           bboxes: bbs,
           quote: targetPara.text,
           kind: "toc",
         });
       } else {
-        setActiveHighlight(null);
+        setActiveHighlight({
+          page: ch.page_start,
+          chapterId: ch.id,
+          bboxes: [],
+          kind: "toc",
+        });
       }
 
       setPageInput(String(ch.page_start));
@@ -2005,12 +2048,8 @@ export function App(): React.ReactElement {
 
             {rightTab === "qa" && (
               <ScopeSelector
-                explainLevel={explainLevel}
-                answerLanguage={answerLanguage}
                 selectedScope={selectedScope}
                 scopes={scopes}
-                onChangeExplainLevel={handleChangeExplainLevel}
-                onChangeAnswerLanguage={handleChangeAnswerLanguage}
                 onChangeScope={setSelectedScope}
               />
             )}
@@ -2138,14 +2177,84 @@ export function App(): React.ReactElement {
                   resize: "vertical",
                 }}
               />
-              <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "8px", marginTop: "6px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "6px",
+                  marginTop: "6px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <div
+                    role="group"
+                    aria-label="解释级别"
+                    style={{
+                      display: "inline-flex",
+                      padding: "2px",
+                      borderRadius: "6px",
+                      background: "var(--pb-surface-subtle)",
+                      border: "1px solid var(--pb-border-subtle)",
+                      gap: "2px",
+                    }}
+                  >
+                    {(["intro", "academic"] as ExplainLevel[]).map((lvl) => {
+                      const active = explainLevel === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          data-testid={`pb-level-${lvl}`}
+                          aria-pressed={active}
+                          onClick={() => handleChangeExplainLevel(lvl)}
+                          style={{
+                            minHeight: "26px",
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                            background: active ? "var(--pb-accent)" : "transparent",
+                            color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                            fontWeight: active ? 600 : 400,
+                            fontSize: "0.75rem",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {lvl === "intro" ? "入门" : "学术"}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <select
+                    id="pb-answer-lang"
+                    aria-label="回答语言"
+                    data-testid="pb-answer-lang-select"
+                    value={answerLanguage}
+                    onChange={(e) => handleChangeAnswerLanguage(e.target.value as AnswerLanguage)}
+                    style={{
+                      minHeight: "28px",
+                      padding: "2px 6px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--pb-border-light)",
+                      background: "var(--pb-surface)",
+                      color: "var(--pb-text)",
+                      fontSize: "0.75rem",
+                    }}
+                  >
+                    <option value="zh">中文</option>
+                    <option value="en">EN</option>
+                  </select>
+                </div>
+
                 <button
                   type="submit"
                   data-testid="pb-ask-submit-btn"
                   disabled={providerNotReady || allScopesUnavailable || !askDraft.trim()}
                   style={{
-                    minHeight: "32px",
-                    padding: "5px 14px",
+                    minHeight: "30px",
+                    padding: "4px 12px",
                     borderRadius: "6px",
                     border: "none",
                     background:
@@ -2157,6 +2266,7 @@ export function App(): React.ReactElement {
                         ? "var(--pb-text-muted)"
                         : "var(--pb-accent-contrast)",
                     fontWeight: 600,
+                    fontSize: "0.8rem",
                     cursor:
                       providerNotReady || allScopesUnavailable || !askDraft.trim()
                         ? "not-allowed"

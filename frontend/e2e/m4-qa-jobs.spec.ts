@@ -58,9 +58,10 @@ test("T-23, T-26, T-32, T-33, T-38, T-58, T-59, T-60, T-61: scoped QA, explain l
   await page.goto("/");
   await expect(page.getByTestId("pb-assistant-empty")).toBeVisible();
 
-  // T-58: without selection, selection radio is aria-disabled=true with visible reason text
+  // T-58: without selection, selection radio is aria-disabled=true with tooltip reason (no inline clutter line)
   await expect(page.getByTestId("pb-scope-radio-selection")).toHaveAttribute("aria-disabled", "true");
-  await expect(page.getByTestId("pb-scope-reason-selection")).toContainText("请先在原文中选择文本");
+  await expect(page.getByTestId("pb-scope-radio-selection")).toHaveAttribute("title", /请先在原文中选择文本/);
+  await expect(page.getByTestId("pb-scope-reason-selection")).toHaveCount(0);
 
   // Jump to page 5 and select paragraph 1 of 2.1 Encoder
   const pageInput = page.getByTestId("pb-page-input");
