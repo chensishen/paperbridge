@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf as fitz
-from fastapi import APIRouter, File, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -25,12 +25,25 @@ from app.errors import AppError
 from app.jobs.manager import JobContext
 from app.pdf.anchors import resolve_selection_anchor
 from app.pdf.chapters import build_chapters_and_assign
-from app.pdf.extract import extract_paragraphs
+from app.pdf.extract import ReadingOrder, extract_paragraphs
 from app.pdf.validate import validate_pdf_precheck
 
 logger = logging.getLogger("paperbridge.papers")
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
+
+VALID_READING_ORDERS: set[str] = {"auto", "top_to_bottom", "left_to_right"}
+
+
+def _normalize_reading_order(value: str | None) -> ReadingOrder:
+    cleaned = (value or "auto").strip().lower()
+    if cleaned not in VALID_READING_ORDERS:
+        raise AppError(
+            "VALIDATION",
+            "无效的阅读解析顺序，可选值：auto（智能分栏）、top_to_bottom（从上到下）、left_to_right（从左到右）。",
+            status_code=422,
+        )
+    return cleaned  # type: ignore[return-value]
 
 
 class AnchorResolveRequest(BaseModel):
@@ -44,6 +57,10 @@ class ReadingSessionPayload(BaseModel):
     page: int = Field(ge=1)
     scroll_ratio: float = Field(ge=0.0, le=1.0)
     scale: float = Field(ge=0.25, le=5.0)
+
+
+class ReparsePaperRequest(BaseModel):
+    reading_order: ReadingOrder = "auto"
 
 
 def _paper_file_path(settings: Settings, paper_id: str) -> Path:
@@ -76,6 +93,9 @@ async def run_import_job(ctx: JobContext, db: Database, settings: Settings) -> d
     tmp_dir = Path(ctx.payload["tmp_dir"])
     tmp_pdf = tmp_dir / "upload.pdf"
     slow_parse = bool(ctx.payload.get("slow_parse", False))
+    reading_order: ReadingOrder = _normalize_reading_order(
+        str(ctx.payload.get("reading_order", "auto"))
+    )
 
     try:
         ctx.check_cancelled()
@@ -127,6 +147,7 @@ async def run_import_job(ctx: JobContext, db: Database, settings: Settings) -> d
                     doc,
                     on_page_progress=_on_page,
                     check_cancelled=ctx.is_cancelled,
+                    reading_order=reading_order,
                 )
                 if ctx.is_cancelled():
                     raise AppError("JOB_CANCELLED", "导入任务已取消。", status_code=499)
@@ -251,10 +272,12 @@ async def run_import_job(ctx: JobContext, db: Database, settings: Settings) -> d
 async def import_paper(
     request: Request,
     file: UploadFile = File(...),
+    reading_order: str = Form("auto"),
 ) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
     job_manager = request.app.state.job_manager
     max_bytes = settings.max_pdf_bytes
+    normalized_order = _normalize_reading_order(reading_order)
 
     # Stream upload in 64KB chunks and abort immediately if > PB_MAX_PDF_MB (§5.1, §7.5)
     buf = bytearray()
@@ -293,7 +316,11 @@ async def import_paper(
     job_id = job_manager.submit(
         kind="import",
         paper_id=None,
-        payload={"tmp_dir": str(tmp_dir), "slow_parse": slow_parse},
+        payload={
+            "tmp_dir": str(tmp_dir),
+            "slow_parse": slow_parse,
+            "reading_order": normalized_order,
+        },
     )
     return {"job_id": job_id}
 
@@ -347,6 +374,144 @@ async def open_paper(paper_id: str, request: Request) -> dict[str, Any]:
         updated = conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
         assert updated is not None
     return {"paper": _serialize_paper(settings, updated)}
+
+
+@router.post("/{paper_id}/reparse")
+async def reparse_paper(
+    paper_id: str,
+    payload: ReparsePaperRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Re-parse an existing paper's PDF with a chosen reading order (auto / top_to_bottom / left_to_right)."""
+    settings: Settings = request.app.state.settings
+    db: Database = request.app.state.db
+    with db.read_conn() as conn:
+        paper = _ensure_paper_exists(conn, paper_id)
+        existing_title = str(paper["title"])
+
+    fpath = _paper_file_path(settings, paper_id)
+    if not fpath.is_file():
+        raise AppError(
+            "PAPER_FILE_MISSING",
+            "原始 PDF 文件已丢失，无法重新解析。请重新导入同一 PDF 文件。",
+            status_code=409,
+        )
+
+    order: ReadingOrder = _normalize_reading_order(payload.reading_order)
+
+    def _reparse_sync() -> tuple[list[Any], list[Any]]:
+        raw_bytes = fpath.read_bytes()
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        try:
+            inferred_title, paragraphs = extract_paragraphs(doc, reading_order=order)
+            chapters = build_chapters_and_assign(
+                doc, paragraphs, existing_title or inferred_title
+            )
+            return chapters, paragraphs
+        finally:
+            doc.close()
+
+    chapters, paragraphs = await asyncio.to_thread(_reparse_sync)
+
+    relinked_notes = 0
+    with db.write_tx() as conn:
+        _ensure_paper_exists(conn, paper_id)
+        saved_notes = conn.execute(
+            "SELECT id, page, anchor, quote FROM notes WHERE paper_id = ?",
+            (paper_id,),
+        ).fetchall()
+
+        # Deleting chapters cascades paragraphs, translations, and evidence; FTS5 triggers sync paragraphs_fts
+        conn.execute("DELETE FROM chapters WHERE paper_id = ?", (paper_id,))
+        conn.executemany(
+            """
+            INSERT INTO chapters(
+              id, paper_id, parent_id, title, level, ord, page_start, page_end, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    ch.id,
+                    paper_id,
+                    ch.parent_id,
+                    ch.title,
+                    ch.level,
+                    ch.ord,
+                    ch.page_start,
+                    ch.page_end,
+                    ch.source,
+                )
+                for ch in chapters
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO paragraphs(
+              id, paper_id, chapter_id, ord, page, text, norm_text, text_hash, bboxes, kind, has_formula
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    new_id(),
+                    paper_id,
+                    p.chapter_id,
+                    p.ord,
+                    p.page,
+                    p.text,
+                    p.norm_text,
+                    p.text_hash,
+                    json.dumps(p.bboxes),
+                    p.kind,
+                    p.has_formula,
+                )
+                for p in paragraphs
+            ],
+        )
+
+        # Re-bind existing user notes/marks to the newly segmented paragraphs so highlights stay valid
+        for n_row in saved_notes:
+            try:
+                old_anchor = json.loads(n_row["anchor"])
+                quote_txt = str(n_row["quote"] or old_anchor.get("quote") or "")
+                if not quote_txt:
+                    continue
+                new_anchor = resolve_selection_anchor(
+                    conn,
+                    paper_id=paper_id,
+                    page=int(n_row["page"]),
+                    selected_text=quote_txt,
+                    prefix=str(old_anchor.get("prefix") or ""),
+                    suffix=str(old_anchor.get("suffix") or ""),
+                )
+                conn.execute(
+                    "UPDATE notes SET page = ?, paragraph_id = ?, anchor = ? WHERE id = ?",
+                    (
+                        int(new_anchor["page"]),
+                        new_anchor["paragraph_id"],
+                        json.dumps(new_anchor, ensure_ascii=False),
+                        n_row["id"],
+                    ),
+                )
+                relinked_notes += 1
+            except AppError:
+                # Keep note intact; dynamic relocation handles fallback gracefully
+                continue
+
+    logger.info(
+        "event=paper_reparsed paper_id=%s reading_order=%s chapters=%d paragraphs=%d relinked_notes=%d",
+        paper_id,
+        order,
+        len(chapters),
+        len(paragraphs),
+        relinked_notes,
+    )
+    return {
+        "paper_id": paper_id,
+        "reading_order": order,
+        "chapters_count": len(chapters),
+        "paragraphs_count": len(paragraphs),
+        "relinked_notes": relinked_notes,
+    }
 
 
 @router.get("/{paper_id}/delete-preview")

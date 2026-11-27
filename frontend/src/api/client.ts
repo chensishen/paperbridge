@@ -291,12 +291,37 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export async function uploadPaperPdf(file: File): Promise<{ job_id: string }> {
+export type ReadingOrder = "auto" | "top_to_bottom" | "left_to_right";
+
+export interface ReparseResult {
+  paper_id: string;
+  reading_order: ReadingOrder;
+  chapters_count: number;
+  paragraphs_count: number;
+  relinked_notes: number;
+}
+
+export async function uploadPaperPdf(
+  file: File,
+  readingOrder: ReadingOrder = "auto"
+): Promise<{ job_id: string }> {
   const form = new FormData();
   form.append("file", file);
+  form.append("reading_order", readingOrder);
   return apiFetch<{ job_id: string }>("/api/papers/import", {
     method: "POST",
     body: form,
+  });
+}
+
+export async function reparsePaperApi(
+  paperId: string,
+  readingOrder: ReadingOrder
+): Promise<ReparseResult> {
+  return apiFetch<ReparseResult>(`/api/papers/${paperId}/reparse`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reading_order: readingOrder }),
   });
 }
 

@@ -4,6 +4,7 @@ import {
   listDeletionsApi,
   PaperSummary,
   ProviderSettings,
+  ReadingOrder,
   retryDeletionApi,
   revokeConsentApi,
 } from "../api/client";
@@ -11,8 +12,12 @@ import {
 interface SettingsPanelProps {
   providerSettings: ProviderSettings | null;
   papers: PaperSummary[];
+  currentPaper: PaperSummary | null;
+  readingOrder: ReadingOrder;
+  reparsingPaper: boolean;
   singleKeyEnabled: boolean;
   onToggleSingleKey: (enabled: boolean) => void;
+  onReparsePaper: (order: ReadingOrder) => Promise<void>;
   onRefreshProvider: () => Promise<void>;
   onRequestDeletePaper: (paper: PaperSummary) => void;
   onAnnounce: (msg: string) => void;
@@ -22,8 +27,12 @@ interface SettingsPanelProps {
 export function SettingsPanel({
   providerSettings,
   papers,
+  currentPaper,
+  readingOrder,
+  reparsingPaper,
   singleKeyEnabled,
   onToggleSingleKey,
+  onReparsePaper,
   onRefreshProvider,
   onRequestDeletePaper,
   onAnnounce,
@@ -31,8 +40,13 @@ export function SettingsPanel({
 }: SettingsPanelProps): React.ReactElement {
   const [deletions, setDeletions] = useState<DeletionRecord[]>([]);
   const [loadingDeletions, setLoadingDeletions] = useState(false);
+  const [draftOrder, setDraftOrder] = useState<ReadingOrder>(readingOrder);
   const [theme, setTheme] = useState<string>(() => document.documentElement.getAttribute("data-theme") || "auto");
   const pollCountRef = useRef(0);
+
+  useEffect(() => {
+    setDraftOrder(readingOrder);
+  }, [readingOrder]);
 
   const loadDeletions = useCallback(async () => {
     setLoadingDeletions(true);
@@ -287,6 +301,75 @@ export function SettingsPanel({
             )}
           </div>
         </section>
+
+        {/* PDF Parsing & Reading Order */}
+        {currentPaper && (
+          <section aria-label="PDF 文本解析顺序" style={{ marginBottom: "18px" }}>
+            <h3 style={{ fontSize: "0.95rem", margin: "0 0 8px" }}>PDF 文本解析与区域分割顺序</h3>
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: "6px",
+                background: "var(--pb-surface-subtle)",
+                fontSize: "0.85rem",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <label htmlFor="pb-settings-reading-order">当前论文解析顺序</label>
+                <select
+                  id="pb-settings-reading-order"
+                  data-testid="pb-settings-reading-order-select"
+                  value={draftOrder}
+                  disabled={reparsingPaper || currentPaper.file_missing}
+                  onChange={(e) => setDraftOrder(e.target.value as ReadingOrder)}
+                  style={{
+                    minHeight: "30px",
+                    padding: "3px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid var(--pb-border)",
+                    background: "var(--pb-surface)",
+                    color: "var(--pb-text)",
+                  }}
+                >
+                  <option value="auto">智能分栏（自动识别单/双栏）</option>
+                  <option value="top_to_bottom">从上到下（同行从左到右）</option>
+                  <option value="left_to_right">从左到右（左栏优先）</option>
+                </select>
+                <button
+                  type="button"
+                  data-testid="pb-settings-reparse-btn"
+                  disabled={reparsingPaper || currentPaper.file_missing}
+                  onClick={() => void onReparsePaper(draftOrder)}
+                  style={{
+                    minHeight: "30px",
+                    padding: "4px 12px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background:
+                      reparsingPaper || currentPaper.file_missing
+                        ? "var(--pb-border-light)"
+                        : "var(--pb-accent)",
+                    color:
+                      reparsingPaper || currentPaper.file_missing
+                        ? "var(--pb-text-muted)"
+                        : "var(--pb-accent-contrast)",
+                    fontWeight: 600,
+                    fontSize: "0.82rem",
+                    cursor: reparsingPaper || currentPaper.file_missing ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {reparsingPaper ? "重新解析中…" : "按此顺序重新解析"}
+                </button>
+              </div>
+              <div style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", lineHeight: 1.45 }}>
+                重新解析将按所选顺序更新目录、段落区域与双击选段边界，已有标记会自动重新锚定。
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Keyboard & Theme (§9.5, T-74) */}
         <section aria-label="快捷键与外观" style={{ marginBottom: "18px" }}>

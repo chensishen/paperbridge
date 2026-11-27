@@ -26,7 +26,9 @@ import {
   ParagraphItem,
   patchNoteApi,
   ProviderSettings,
+  ReadingOrder,
   ReadingSession,
+  reparsePaperApi,
   resolveAnchorApi,
   retryJobApi,
   ScopesResponse,
@@ -123,6 +125,8 @@ export function App(): React.ReactElement {
   const [showPapersMenu, setShowPapersMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [deletePaperPreview, setDeletePaperPreview] = useState<DeletePreview | null>(null);
+  const [readingOrder, setReadingOrder] = useState<ReadingOrder>("auto");
+  const [reparsingPaper, setReparsingPaper] = useState(false);
   const [pendingGuardedAction, setPendingGuardedAction] = useState<(() => void) | null>(null);
   const [pendingConsentReq, setPendingConsentReq] = useState<{
     scopeLabel: string;
@@ -261,6 +265,20 @@ export function App(): React.ReactElement {
 
         const isSamePaper = currentPaper?.id === cur.paper.id;
         setCurrentPaper(cur.paper);
+        try {
+          const savedOrder = localStorage.getItem(`pb:reading-order:${cur.paper.id}`);
+          if (
+            savedOrder === "auto" ||
+            savedOrder === "top_to_bottom" ||
+            savedOrder === "left_to_right"
+          ) {
+            setReadingOrder(savedOrder);
+          } else {
+            setReadingOrder("auto");
+          }
+        } catch {
+          setReadingOrder("auto");
+        }
         setChapters(cur.chapters ?? []);
         if (!preserveView || !isSamePaper) {
           setInitialSession(cur.reading_session ?? null);
@@ -286,6 +304,48 @@ export function App(): React.ReactElement {
       }
     },
     [currentPaper?.id, resetForNewPaper, setBackendOffline]
+  );
+
+  const handleReparsePaper = useCallback(
+    async (order: ReadingOrder) => {
+      if (!currentPaper) return;
+      setReparsingPaper(true);
+      setInlineNavError(null);
+      try {
+        const res = await reparsePaperApi(currentPaper.id, order);
+        setReadingOrder(res.reading_order);
+        try {
+          localStorage.setItem(`pb:reading-order:${currentPaper.id}`, res.reading_order);
+          localStorage.setItem("pb:reading-order:default", res.reading_order);
+        } catch {
+          // ignore
+        }
+        setSelection(null);
+        setPinnedSelection(null);
+        setActiveHighlight(null);
+        await loadPaperData(true);
+        const orderLabel =
+          res.reading_order === "top_to_bottom"
+            ? "从上到下"
+            : res.reading_order === "left_to_right"
+              ? "从左到右"
+              : "智能分栏";
+        announce(`已按「${orderLabel}」重新解析，共 ${res.paragraphs_count} 个段落区域`);
+      } catch (err) {
+        setInlineNavError(err instanceof Error ? err.message : "重新解析论文失败，请重试。");
+      } finally {
+        setReparsingPaper(false);
+      }
+    },
+    [
+      currentPaper,
+      loadPaperData,
+      setInlineNavError,
+      setSelection,
+      setPinnedSelection,
+      setActiveHighlight,
+      announce,
+    ]
   );
 
   useEffect(() => {
@@ -1971,6 +2031,9 @@ export function App(): React.ReactElement {
                   activeChapterId={activeChapter?.id ?? null}
                   providerSettings={providerSettings}
                   paperFileMissing={currentPaper.file_missing}
+                  readingOrder={readingOrder}
+                  reparsingPaper={reparsingPaper}
+                  onReparsePaper={handleReparsePaper}
                   withCloudConsent={withCloudConsent}
                   onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {
                     runWithDraftGuard(() => {
@@ -2173,8 +2236,12 @@ export function App(): React.ReactElement {
         <SettingsPanel
           providerSettings={providerSettings}
           papers={papersList}
+          currentPaper={currentPaper}
+          readingOrder={readingOrder}
+          reparsingPaper={reparsingPaper}
           singleKeyEnabled={singleKeyEnabled}
           onToggleSingleKey={setSingleKeyEnabled}
+          onReparsePaper={handleReparsePaper}
           onRefreshProvider={refreshProviderSettings}
           onRequestDeletePaper={(p) => {
             runWithDraftGuard(async () => {

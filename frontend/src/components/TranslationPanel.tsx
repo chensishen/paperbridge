@@ -12,6 +12,7 @@ import {
   listGlossaryApi,
   listTranslationsApi,
   ProviderSettings,
+  ReadingOrder,
   retryJobApi,
   translateChapterApi,
   translatePaperApi,
@@ -27,6 +28,9 @@ interface TranslationPanelProps {
   activeChapterId: string | null;
   providerSettings: ProviderSettings | null;
   paperFileMissing: boolean;
+  readingOrder: ReadingOrder;
+  reparsingPaper: boolean;
+  onReparsePaper: (order: ReadingOrder) => Promise<void>;
   withCloudConsent: (
     scopeLabel: string,
     paragraphCount: number,
@@ -49,11 +53,15 @@ export function TranslationPanel({
   activeChapterId,
   providerSettings,
   paperFileMissing,
+  readingOrder,
+  reparsingPaper,
+  onReparsePaper,
   withCloudConsent,
   onJumpToParagraph,
   onAnnounce,
 }: TranslationPanelProps): React.ReactElement {
   const [selectedChapterId, setSelectedChapterId] = useState<string>(activeChapterId ?? "__all__");
+  const [draftOrder, setDraftOrder] = useState<ReadingOrder>(readingOrder);
   const [items, setItems] = useState<BilingualParagraphItem[]>([]);
   const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
   const [showGlossary, setShowGlossary] = useState(false);
@@ -77,6 +85,22 @@ export function TranslationPanel({
   const enRefs = useRef<Record<string, HTMLElement | null>>({});
   const zhRefs = useRef<Record<string, HTMLElement | null>>({});
   const userPickedChapterRef = useRef(false);
+
+  // Keep draftOrder synced with prop
+  useEffect(() => {
+    setDraftOrder(readingOrder);
+  }, [readingOrder]);
+
+  // If chapters were replaced (e.g. after reparse), reset stale selectedChapterId
+  useEffect(() => {
+    if (
+      selectedChapterId !== "__all__" &&
+      !chapters.some((c) => c.id === selectedChapterId)
+    ) {
+      userPickedChapterRef.current = false;
+      setSelectedChapterId(activeChapterId ?? "__all__");
+    }
+  }, [chapters, selectedChapterId, activeChapterId]);
 
   // Sync default chapter selection with reader's active chapter until user manually chooses
   useEffect(() => {
@@ -107,7 +131,7 @@ export function TranslationPanel({
 
   useEffect(() => {
     void refreshTranslations();
-  }, [refreshTranslations]);
+  }, [refreshTranslations, chapters]);
 
   useEffect(() => {
     void refreshGlossary();
@@ -385,6 +409,52 @@ export function TranslationPanel({
             }}
           >
             术语表 ({glossary.length})
+          </button>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <label htmlFor="pb-tr-reading-order" style={{ fontSize: "0.78rem", whiteSpace: "nowrap" }}>
+            解析顺序
+          </label>
+          <select
+            id="pb-tr-reading-order"
+            data-testid="pb-tr-reading-order-select"
+            value={draftOrder}
+            disabled={reparsingPaper || paperFileMissing}
+            onChange={(e) => setDraftOrder(e.target.value as ReadingOrder)}
+            style={{
+              flex: 1,
+              minHeight: "28px",
+              padding: "2px 6px",
+              borderRadius: "5px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              fontSize: "0.78rem",
+            }}
+          >
+            <option value="auto">智能分栏（自动）</option>
+            <option value="top_to_bottom">从上到下</option>
+            <option value="left_to_right">从左到右</option>
+          </select>
+          <button
+            type="button"
+            data-testid="pb-tr-reparse-btn"
+            disabled={reparsingPaper || paperFileMissing}
+            onClick={() => void onReparsePaper(draftOrder)}
+            style={{
+              minHeight: "28px",
+              padding: "3px 9px",
+              borderRadius: "5px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: reparsingPaper || paperFileMissing ? "var(--pb-text-muted)" : "var(--pb-text)",
+              fontSize: "0.78rem",
+              cursor: reparsingPaper || paperFileMissing ? "not-allowed" : "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {reparsingPaper ? "解析中…" : "重新解析"}
           </button>
         </div>
 

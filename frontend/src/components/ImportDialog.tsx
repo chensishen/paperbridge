@@ -1,5 +1,46 @@
 import React, { useRef, useState } from "react";
-import { ApiRequestError, cancelJob, getJob, JobObject, uploadPaperPdf } from "../api/client";
+import {
+  ApiRequestError,
+  cancelJob,
+  getJob,
+  JobObject,
+  ReadingOrder,
+  uploadPaperPdf,
+} from "../api/client";
+
+const DEFAULT_ORDER_KEY = "pb:reading-order:default";
+
+const READING_ORDER_OPTIONS: Array<{
+  id: ReadingOrder;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: "auto",
+    label: "智能分栏",
+    desc: "自动识别单栏/双栏排版并按自然阅读顺序分割段落（推荐）",
+  },
+  {
+    id: "top_to_bottom",
+    label: "从上到下",
+    desc: "严格按页面垂直位置从上到下、同行从左到右依次分割",
+  },
+  {
+    id: "left_to_right",
+    label: "从左到右",
+    desc: "按左栏优先、自左向右逐栏依次提取段落",
+  },
+];
+
+function readDefaultReadingOrder(): ReadingOrder {
+  try {
+    const v = localStorage.getItem(DEFAULT_ORDER_KEY);
+    if (v === "top_to_bottom" || v === "left_to_right" || v === "auto") return v;
+  } catch {
+    // ignore
+  }
+  return "auto";
+}
 
 interface ImportDialogProps {
   inline?: boolean;
@@ -12,11 +53,21 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
   const [dragging, setDragging] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<JobObject | null>(null);
+  const [readingOrder, setReadingOrder] = useState<ReadingOrder>(() => readDefaultReadingOrder());
+
+  const handleSelectOrder = (next: ReadingOrder) => {
+    setReadingOrder(next);
+    try {
+      localStorage.setItem(DEFAULT_ORDER_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleFile = async (file: File) => {
     setErrorMsg(null);
     try {
-      const { job_id } = await uploadPaperPdf(file);
+      const { job_id } = await uploadPaperPdf(file, readingOrder);
       let finished = false;
       while (!finished) {
         const job = await getJob(job_id);
@@ -25,8 +76,16 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
           finished = true;
           setActiveJob(null);
           const res = job.result ?? {};
+          const paperId = String(res.paper_id ?? "");
+          if (paperId) {
+            try {
+              localStorage.setItem(`pb:reading-order:${paperId}`, readingOrder);
+            } catch {
+              // ignore
+            }
+          }
           onImported({
-            paperId: String(res.paper_id ?? ""),
+            paperId,
             alreadyImported: Boolean(res.already_imported),
             fileRestored: Boolean(res.file_restored),
           });
@@ -112,9 +171,70 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
       <h2 style={{ fontSize: "1.32rem", margin: "0 0 8px", letterSpacing: "-0.01em" }}>
         导入英文论文 PDF
       </h2>
-      <p style={{ color: "var(--pb-text-muted)", margin: "0 auto 20px", maxWidth: "440px", lineHeight: 1.6, fontSize: "0.9rem" }}>
+      <p style={{ color: "var(--pb-text-muted)", margin: "0 auto 16px", maxWidth: "440px", lineHeight: 1.6, fontSize: "0.9rem" }}>
         拖拽文本型 PDF 到此处，或点击按钮选择本地文件。所有解析与索引均在本地完成（≤ 20 MB，≤ 200 页）。
       </p>
+
+      {!activeJob && (
+        <div
+          style={{
+            margin: "0 auto 16px",
+            maxWidth: "420px",
+            padding: "10px 12px",
+            borderRadius: "8px",
+            background: "var(--pb-surface-subtle)",
+            border: "1px solid var(--pb-border-subtle)",
+            textAlign: "left",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--pb-text)" }}>
+              文本解析顺序
+            </span>
+            <div
+              role="group"
+              aria-label="选择 PDF 文本解析顺序"
+              style={{
+                display: "inline-flex",
+                borderRadius: "6px",
+                border: "1px solid var(--pb-border)",
+                overflow: "hidden",
+                background: "var(--pb-surface)",
+              }}
+            >
+              {READING_ORDER_OPTIONS.map((opt, idx) => {
+                const active = readingOrder === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`pb-import-order-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleSelectOrder(opt.id)}
+                    style={{
+                      minHeight: "28px",
+                      padding: "3px 10px",
+                      border: "none",
+                      borderLeft: idx === 0 ? "none" : "1px solid var(--pb-border-light)",
+                      background: active ? "var(--pb-accent)" : "transparent",
+                      color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                      fontWeight: active ? 600 : 500,
+                      fontSize: "0.78rem",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ marginTop: "6px", fontSize: "0.74rem", color: "var(--pb-text-muted)", lineHeight: 1.45 }}>
+            {READING_ORDER_OPTIONS.find((o) => o.id === readingOrder)?.desc}
+          </div>
+        </div>
+      )}
 
       {activeJob ? (
         <div style={{ margin: "16px 0" }} aria-live="polite">
