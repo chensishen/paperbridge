@@ -152,18 +152,24 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     await expect(page.getByTestId("pb-translated-pdf-pane")).toBeVisible();
     await expect(page.getByTestId("pb-translated-pdf-page-4")).toBeVisible({ timeout: 10000 });
 
-    // Switch to "段落列表" view inside the independent translation pane for glossary & bilingual inspection
-    await page.getByTestId("pb-tr-view-list").click();
-    await expect(page.getByTestId("pb-translation-panel")).toBeVisible();
+    // Verify original PDF page 4 and translated PDF page 4 are pixel-aligned vertically!
+    await page.waitForTimeout(150);
+    const origBox = await page.getByTestId("pb-pdf-page-4").boundingBox();
+    const trBox = await page.getByTestId("pb-translated-pdf-page-4").boundingBox();
+    expect(origBox).toBeTruthy();
+    expect(trBox).toBeTruthy();
+    expect(Math.abs((origBox?.y ?? 0) - (trBox?.y ?? 0))).toBeLessThanOrEqual(2);
 
-    // T-P1-05 / T-P1-08: Add glossary term `self-attention -> 自注意力` via UI
+    // Open dropdown menu: add glossary term `self-attention -> 自注意力`
+    await page.getByTestId("pb-translated-pdf-menu-btn").click();
+    await expect(page.getByTestId("pb-translated-pdf-menu")).toBeVisible();
     await page.getByTestId("pb-toggle-glossary-btn").click();
     await page.getByTestId("pb-glossary-en-input").fill("self-attention");
     await page.getByTestId("pb-glossary-zh-input").fill("自注意力");
     await page.getByTestId("pb-glossary-save-btn").click();
     await expect(page.getByTestId("pb-glossary-panel")).toContainText("self-attention");
     await expect(page.getByTestId("pb-glossary-panel")).toContainText("自注意力");
-    await page.getByTestId("pb-toggle-glossary-btn").click(); // collapse glossary for clean S3 shot
+    await page.getByTestId("pb-toggle-glossary-btn").click();
 
     // Select 2 Method chapter & translate with 1 intentional terminology mismatch!
     await page.getByTestId("pb-tr-chapter-select").selectOption(methodChapter.id);
@@ -175,13 +181,7 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
       { timeout: 15000 }
     );
 
-    // T-P1-03: verify translated paragraphs, p.N links, formula warning, and term mismatch warning
-    const bilingualList = page.getByTestId("pb-bilingual-list");
-    await expect(bilingualList).toContainText("p.5");
-    await expect(bilingualList).toContainText("∑ 公式警告");
-    await expect(bilingualList).toContainText("术语未统一：self-attention → 自注意力");
-
-    // T-P1-04: Bidirectional sync highlight (EN -> ZH and ZH -> EN)
+    // Verify translated items, formula flag, and term mismatch via API + jump to p.5
     const items = (await (
       await request.get(`/api/papers/${paperId}/translations?chapter_id=${methodChapter.id}`)
     ).json()).items as Array<{
@@ -195,32 +195,33 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     expect(mismatchItem).toBeTruthy();
     expect(formulaItem).toBeTruthy();
 
-    // Click English block of mismatch paragraph -> both EN & ZH synced, PDF jumps to p.5
-    await page.getByTestId(`pb-bilingual-en-${mismatchItem.paragraph_id}`).click();
-    await expect(page.getByTestId(`pb-bilingual-zh-${mismatchItem.paragraph_id}`)).toHaveAttribute(
-      "data-synced",
-      "true"
-    );
-    await expect(page.getByTestId("pb-page-input")).toHaveValue(String(mismatchItem.page));
+    // Jump to 2.1 Encoder (p.5) — original PDF & translated PDF scroll in sync & stay aligned!
+    await page.getByRole("tabpanel", { name: "目录面板" }).getByRole("button", { name: /2\.1 Encoder/ }).click();
+    await expect(page.getByTestId("pb-page-input")).toHaveValue("5");
+    await expect(page.getByTestId("pb-translated-pdf-page-5")).toBeVisible();
+    await page.waitForTimeout(250);
 
-    // Scroll bilingual panel slightly so both mismatch warning and formula badge are cleanly visible for S3!
-    await page.getByTestId(`pb-bilingual-row-${formulaItem.paragraph_id}`).scrollIntoViewIfNeeded();
-    await page.getByTestId(`pb-bilingual-row-${mismatchItem.paragraph_id}`).scrollIntoViewIfNeeded();
-    await page.waitForTimeout(200);
+    const origBox5 = await page.getByTestId("pb-pdf-page-5").boundingBox();
+    const trBox5 = await page.getByTestId("pb-translated-pdf-page-5").boundingBox();
+    expect(origBox5).toBeTruthy();
+    expect(trBox5).toBeTruthy();
+    expect(Math.abs((origBox5?.y ?? 0) - (trBox5?.y ?? 0))).toBeLessThanOrEqual(2);
 
-    // T-P1-10: S3 Bilingual Compare Screenshot Baseline!
+    // T-P1-10: S3 Aligned Side-by-Side Original + Translated Chinese PDF Screenshot Baseline!
     await expect(page).toHaveScreenshot("s3-bilingual-compare.png", {
       maxDiffPixelRatio: 0.01,
     });
 
-    // Click Chinese block of formula paragraph -> English block gets synced too!
-    await page.getByTestId(`pb-bilingual-zh-${formulaItem.paragraph_id}`).click();
-    await expect(page.getByTestId(`pb-bilingual-en-${formulaItem.paragraph_id}`)).toHaveAttribute(
-      "data-synced",
-      "true"
+    // Click the mismatched paragraph directly on the Translated PDF -> shows term warning & "按术语表重译该段"
+    const mismatchHit = page.getByTestId(`pb-translated-para-hit-${mismatchItem.paragraph_id}`).first();
+    await expect(mismatchHit).toHaveAttribute("data-term-warning", "true");
+    await mismatchHit.click();
+    await expect(page.getByTestId("pb-edit-translation-dialog")).toBeVisible();
+    await expect(page.getByTestId(`pb-term-warning-${mismatchItem.paragraph_id}`)).toContainText(
+      "术语未统一：self-attention → 自注意力"
     );
 
-    // T-P1-08(E): Click "按术语表重译该段" -> warning disappears!
+    // Click "按术语表重译该段" -> warning disappears!
     await page.getByTestId(`pb-retranslate-para-${mismatchItem.paragraph_id}`).click();
     await expect(page.getByTestId("pb-batch-translate-job")).toHaveAttribute(
       "data-job-status",
@@ -229,12 +230,7 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     );
     await expect(page.getByTestId(`pb-term-warning-${mismatchItem.paragraph_id}`)).toHaveCount(0);
 
-    // Switch back to side-by-side Translated PDF mode: verify click-to-edit Chinese text & PDF regeneration
-    await page.getByTestId("pb-tr-view-pdf").click();
-    const editHit = page.getByTestId(`pb-translated-para-hit-${mismatchItem.paragraph_id}`).first();
-    await expect(editHit).toBeVisible({ timeout: 10000 });
-    await editHit.click();
-    await expect(page.getByTestId("pb-edit-translation-dialog")).toBeVisible();
+    // Manually edit Chinese translation right inside the dialog & save to update PDF!
     await page
       .getByTestId("pb-pdf-edit-translation-input")
       .fill("手动编辑后的中文译文：多头自注意力机制处理上下文。");
@@ -248,11 +244,10 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     const pdfBytes = await pdfResp.body();
     expect(pdfBytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
-    // Return to "段落列表" mode to verify full-paper 2-step confirmation + cancel flow
-    await page.getByTestId("pb-tr-view-list").click();
-
-    // T-P1-07(E): Full-paper translation -> Step 1 confirm (counts) -> Step 2 extra cloud confirm -> cancel preserves written rows!
+    // Open dropdown menu: verify download link & full-paper 2-step confirmation + cancel flow
     stub.setDelayMs(150);
+    await page.getByTestId("pb-translated-pdf-menu-btn").click();
+    await expect(page.getByTestId("pb-download-translated-pdf")).toBeVisible();
     await page.getByTestId("pb-translate-paper-btn").click();
     const step1 = page.getByTestId("pb-translate-confirm-dialog");
     await expect(step1).toBeVisible();

@@ -106,6 +106,7 @@ export function App(): React.ReactElement {
   const pollFailCountsRef = useRef<Record<string, number>>({});
 
   const [showTranslatedPdf, setShowTranslatedPdf] = useState(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
   const [readerEffectiveScale, setReaderEffectiveScale] = useState(1.0);
 
   const handleSyncTranslatedScroll = useCallback((top: number) => {
@@ -285,6 +286,7 @@ export function App(): React.ReactElement {
           setSelectedTocChapterId(null);
           setTocFramedChapterId(null);
           setShowTranslatedPdf(false);
+          setShowTranslateMenu(false);
           setInitialSession(null);
           return;
         }
@@ -1801,36 +1803,88 @@ export function App(): React.ReactElement {
           </button>
 
           {currentPaper && (
-            <button
-              type="button"
-              data-testid="pb-toggle-translated-pdf-btn"
-              aria-expanded={showTranslatedPdf}
-              aria-label={showTranslatedPdf ? "关闭对照译文 PDF" : "打开对照译文 PDF"}
-              onClick={() => {
-                setShowTranslatedPdf((prev) => {
-                  const next = !prev;
-                  if (next && breakpoint !== "narrow") {
-                    setRightCollapsed(true);
-                  }
-                  return next;
-                });
-              }}
+            <div
               style={{
-                minHeight: "30px",
-                padding: "4px 9px",
-                borderRadius: "5px",
+                display: "inline-flex",
+                alignItems: "center",
+                borderRadius: "6px",
                 border: showTranslatedPdf
                   ? "1px solid var(--pb-accent)"
                   : "1px solid var(--pb-border-light)",
                 background: showTranslatedPdf ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-                color: showTranslatedPdf ? "var(--pb-accent)" : "var(--pb-text)",
-                fontWeight: showTranslatedPdf ? 600 : 500,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
+                overflow: "hidden",
               }}
             >
-              译文 PDF
-            </button>
+              <button
+                type="button"
+                data-testid="pb-toggle-translated-pdf-btn"
+                aria-expanded={showTranslatedPdf}
+                aria-label={showTranslatedPdf ? "关闭对照译文 PDF" : "打开对照译文 PDF"}
+                onClick={() => {
+                  setShowTranslatedPdf((prev) => {
+                    const next = !prev;
+                    if (next && breakpoint !== "narrow") {
+                      setRightCollapsed(true);
+                    }
+                    if (!next) {
+                      setShowTranslateMenu(false);
+                    }
+                    return next;
+                  });
+                }}
+                style={{
+                  minHeight: "28px",
+                  padding: "3px 8px",
+                  border: "none",
+                  background: "transparent",
+                  color: showTranslatedPdf ? "var(--pb-accent)" : "var(--pb-text)",
+                  fontWeight: showTranslatedPdf ? 600 : 500,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                译文 PDF
+              </button>
+              <button
+                type="button"
+                data-testid="pb-translated-pdf-menu-btn"
+                aria-expanded={showTranslatedPdf && showTranslateMenu}
+                aria-label="译文 PDF 操作下拉菜单"
+                title="翻译章节、翻译全文、下载 PDF、术语表"
+                onClick={() => {
+                  if (!showTranslatedPdf) {
+                    setShowTranslatedPdf(true);
+                    if (breakpoint !== "narrow") {
+                      setRightCollapsed(true);
+                    }
+                    setShowTranslateMenu(true);
+                  } else {
+                    setShowTranslateMenu((v) => !v);
+                  }
+                }}
+                style={{
+                  minHeight: "28px",
+                  minWidth: "24px",
+                  padding: "3px 6px",
+                  border: "none",
+                  borderLeft: showTranslatedPdf
+                    ? "1px solid var(--pb-accent)"
+                    : "1px solid var(--pb-border-light)",
+                  background:
+                    showTranslatedPdf && showTranslateMenu ? "var(--pb-accent)" : "transparent",
+                  color:
+                    showTranslatedPdf && showTranslateMenu
+                      ? "var(--pb-accent-contrast)"
+                      : showTranslatedPdf
+                        ? "var(--pb-accent)"
+                        : "var(--pb-text-muted)",
+                  cursor: "pointer",
+                  fontSize: "0.74rem",
+                }}
+              >
+                ▾
+              </button>
+            </div>
           )}
 
           {currentPaper && (
@@ -2080,21 +2134,18 @@ export function App(): React.ReactElement {
                 readingOrder={readingOrder}
                 reparsingPaper={reparsingPaper}
                 translateEngine={translateEngine}
+                menuOpen={showTranslateMenu}
+                onCloseMenu={() => setShowTranslateMenu(false)}
                 onChangeTranslateEngine={handleChangeTranslateEngine}
                 onReparsePaper={handleReparsePaper}
                 withCloudConsent={withCloudConsent}
-                onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {
-                  runWithDraftGuard(() => {
-                    recordReturnPositionIfEmpty(triggerEl);
-                    setActiveHighlight({ page: pg, bboxes, quote });
-                    setPageInput(String(pg));
-                    readerRef.current?.jumpToPosition(pg, 0);
-                  });
-                }}
                 onSyncScrollTop={handleSyncReaderScroll}
                 getLeaderScrollTop={getReaderScrollTop}
                 onAnnounce={announce}
-                onClose={() => setShowTranslatedPdf(false)}
+                onClose={() => {
+                  setShowTranslateMenu(false);
+                  setShowTranslatedPdf(false);
+                }}
               />
             )}
           </main>

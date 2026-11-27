@@ -12,10 +12,14 @@ import {
   BilingualParagraphItem,
   cancelJob,
   ChapterItem,
+  createGlossaryTermApi,
+  deleteGlossaryTermApi,
   getJob,
   getTranslatedPdfUrl,
   getTranslatePreviewApi,
+  GlossaryTerm,
   JobObject,
+  listGlossaryApi,
   listTranslationsApi,
   PaperSummary,
   ParagraphItem,
@@ -29,7 +33,6 @@ import {
 } from "../api/client";
 import { TranslateEngine } from "../utils/defaultTranslator";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { TranslationPanel } from "./TranslationPanel";
 
 GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 
@@ -64,6 +67,8 @@ interface TranslatedPdfPaneProps {
   readingOrder: ReadingOrder;
   reparsingPaper: boolean;
   translateEngine: TranslateEngine;
+  menuOpen: boolean;
+  onCloseMenu: () => void;
   onChangeTranslateEngine: (engine: TranslateEngine) => void;
   onReparsePaper: (order: ReadingOrder) => Promise<void>;
   withCloudConsent: (
@@ -73,12 +78,6 @@ interface TranslatedPdfPaneProps {
     runAuthorized: () => Promise<void>,
     runWhenDenied?: () => Promise<void>
   ) => Promise<void>;
-  onJumpToParagraph: (
-    page: number,
-    bboxes: number[][],
-    quote: string,
-    triggerEl: HTMLElement | null
-  ) => void;
   onSyncScrollTop: (scrollTop: number) => void;
   getLeaderScrollTop?: () => number;
   onAnnounce: (msg: string) => void;
@@ -93,7 +92,7 @@ interface TranslatedPageSlotProps {
   baseHeight: number;
   isNearViewport: boolean;
   pageParagraphs: ParagraphItem[];
-  translatedIds: Set<string>;
+  translationMap: Map<string, BilingualParagraphItem>;
   editingParaId: string | null;
   onClickParagraph: (para: ParagraphItem) => void;
 }
@@ -106,7 +105,7 @@ const TranslatedPageSlot = React.memo(function TranslatedPageSlot({
   baseHeight,
   isNearViewport,
   pageParagraphs,
-  translatedIds,
+  translationMap,
   editingParaId,
   onClickParagraph,
 }: TranslatedPageSlotProps): React.ReactElement {
@@ -164,8 +163,7 @@ const TranslatedPageSlot = React.memo(function TranslatedPageSlot({
         height: `${heightPx}px`,
         margin: `0 auto ${PAGE_GAP}px`,
         background: "#ffffff",
-        boxShadow: "var(--pb-shadow-paper)",
-        borderRadius: "3px",
+        boxShadow: "0 1px 4px rgba(15, 23, 42, 0.14)",
         overflow: "hidden",
         flexShrink: 0,
       }}
@@ -183,17 +181,26 @@ const TranslatedPageSlot = React.memo(function TranslatedPageSlot({
               const minY = Math.min(...bbs.map((b) => b[1]));
               const maxX = Math.max(...bbs.map((b) => b[2]));
               const maxY = Math.max(...bbs.map((b) => b[3]));
-              const isTranslated = translatedIds.has(p.id);
+              const trEntry = translationMap.get(p.id)?.translation ?? null;
+              const isTranslated = Boolean(trEntry?.text);
+              const hasTermWarning = Boolean(trEntry && trEntry.term_issues.length > 0);
               const isEditing = editingParaId === p.id;
               return (
                 <button
                   key={`tr-hit-${p.id}-${pageNumber}`}
                   type="button"
                   data-testid={`pb-translated-para-hit-${p.id}`}
+                  data-term-warning={hasTermWarning ? "true" : "false"}
                   aria-label={`编辑第 ${pageNumber} 页段落译文`}
-                  title={isTranslated ? "点击修改该段中文译文" : "该段尚未翻译，点击可手动填写或单独翻译"}
+                  title={
+                    hasTermWarning
+                      ? `${trEntry!.term_issues.map((t) => t.message).join("；")}（点击修改或按术语表重译）`
+                      : isTranslated
+                        ? "点击修改该段中文译文"
+                        : "该段尚未翻译，点击可手动填写或单独翻译"
+                  }
                   onClick={() => onClickParagraph(p)}
-                  className={`pb-translated-para-hit${isEditing ? " is-editing" : ""}`}
+                  className={`pb-translated-para-hit${isEditing ? " is-editing" : ""}${hasTermWarning ? " is-term-warn" : ""}`}
                   style={{
                     left: `${minX * scale - 2}px`,
                     top: `${minY * scale - 1}px`,
@@ -236,10 +243,11 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       readingOrder,
       reparsingPaper,
       translateEngine,
+      menuOpen,
+      onCloseMenu,
       onChangeTranslateEngine,
       onReparsePaper,
       withCloudConsent,
-      onJumpToParagraph,
       onSyncScrollTop,
       getLeaderScrollTop,
       onAnnounce,
@@ -248,17 +256,28 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     ref
   ): React.ReactElement {
     const scrollRef = useRef<HTMLDivElement | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
     const externalSyncRef = useRef<boolean>(false);
 
-    const [viewMode, setViewMode] = useState<"pdf" | "list">("pdf");
     const [pdfVersion, setPdfVersion] = useState<number>(1);
     const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
     const [pdfLoading, setPdfLoading] = useState<boolean>(false);
     const [pageDims, setPageDims] = useState({ width: DEFAULT_PAGE_W, height: DEFAULT_PAGE_H });
 
+    const [selectedChapterId, setSelectedChapterId] = useState<string>(
+      activeChapterId ?? chapters[0]?.id ?? ""
+    );
+    const [selectedOrder, setSelectedOrder] = useState<ReadingOrder>(readingOrder);
+
     const [translationMap, setTranslationMap] = useState<Map<string, BilingualParagraphItem>>(
       () => new Map()
     );
+    const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
+    const [showGlossary, setShowGlossary] = useState<boolean>(false);
+    const [termEnInput, setTermEnInput] = useState<string>("");
+    const [termZhInput, setTermZhInput] = useState<string>("");
+    const [glossaryError, setGlossaryError] = useState<string | null>(null);
+
     const [activeJob, setActiveJob] = useState<JobObject | null>(null);
     const [statusError, setStatusError] = useState<string | null>(null);
     const [paperConfirmPreview, setPaperConfirmPreview] = useState<TranslatePreview | null>(null);
@@ -270,6 +289,39 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     const [editDraft, setEditDraft] = useState<string>("");
     const [savingEdit, setSavingEdit] = useState<boolean>(false);
     const [editError, setEditError] = useState<string | null>(null);
+
+    useEffect(() => {
+      setSelectedOrder(readingOrder);
+    }, [readingOrder]);
+
+    useEffect(() => {
+      if (activeChapterId && chapters.some((c) => c.id === activeChapterId)) {
+        setSelectedChapterId(activeChapterId);
+      } else if (!selectedChapterId && chapters[0]) {
+        setSelectedChapterId(chapters[0].id);
+      }
+    }, [activeChapterId, chapters, selectedChapterId]);
+
+    // Close dropdown on Escape or outside click
+    useEffect(() => {
+      if (!menuOpen) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") onCloseMenu();
+      };
+      const onDown = (e: MouseEvent) => {
+        const tgt = e.target as HTMLElement | null;
+        if (!tgt) return;
+        if (menuRef.current?.contains(tgt)) return;
+        if (tgt.closest('[data-testid="pb-translated-pdf-menu-btn"]')) return;
+        onCloseMenu();
+      };
+      window.addEventListener("keydown", onKey);
+      window.addEventListener("mousedown", onDown);
+      return () => {
+        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("mousedown", onDown);
+      };
+    }, [menuOpen, onCloseMenu]);
 
     const syncScrollTop = useCallback((nextTop: number) => {
       const el = scrollRef.current;
@@ -297,13 +349,23 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       }
     }, [paper.id]);
 
+    const refreshGlossary = useCallback(async () => {
+      try {
+        const terms = await listGlossaryApi(paper.id);
+        setGlossary(terms);
+      } catch {
+        // ignore transient error
+      }
+    }, [paper.id]);
+
     useEffect(() => {
       void refreshTranslationMap();
-    }, [refreshTranslationMap, chapters]);
+      void refreshGlossary();
+    }, [refreshTranslationMap, refreshGlossary, chapters]);
 
     // Load generated Chinese-replaced PDF via PDF.js whenever paper or pdfVersion changes
     useEffect(() => {
-      if (paper.file_missing || viewMode !== "pdf") {
+      if (paper.file_missing) {
         return;
       }
       let cancelled = false;
@@ -350,7 +412,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
         cancelled = true;
         void loadingTask.destroy();
       };
-    }, [paper.id, paper.file_missing, pdfVersion, viewMode, getLeaderScrollTop, syncScrollTop]);
+    }, [paper.id, paper.file_missing, pdfVersion, getLeaderScrollTop, syncScrollTop]);
 
     // Poll active batch translate job and refresh generated Chinese PDF progressively & on completion
     const activeJobId =
@@ -410,12 +472,12 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       return map;
     }, [paragraphs]);
 
-    const translatedIds = useMemo(() => {
-      const s = new Set<string>();
-      translationMap.forEach((item, pid) => {
-        if (item.translation?.text) s.add(pid);
+    const translatedCount = useMemo(() => {
+      let n = 0;
+      translationMap.forEach((item) => {
+        if (item.translation?.text) n += 1;
       });
-      return s;
+      return n;
     }, [translationMap]);
 
     const nonRefCount = useMemo(
@@ -426,12 +488,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     const providerNotReady = providerSettings ? !providerSettings.configured : false;
 
     const handleTranslateCurrentChapter = async () => {
-      const chId = activeChapterId ?? chapters[0]?.id;
+      const chId = selectedChapterId || activeChapterId || chapters[0]?.id;
       if (!chId) {
         setStatusError("当前没有可翻译的章节。");
         return;
       }
       setStatusError(null);
+      onCloseMenu();
       try {
         const preview = await getTranslatePreviewApi(paper.id, "chapter", chId);
         const dispatch = async () => {
@@ -457,6 +520,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
 
     const handleClickPaperTranslate = async () => {
       setStatusError(null);
+      onCloseMenu();
       try {
         const preview = await getTranslatePreviewApi(paper.id, "paper");
         setPaperConfirmPreview(preview);
@@ -486,6 +550,36 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
         dispatch,
         dispatch
       );
+    };
+
+    const handleAddGlossary = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setGlossaryError(null);
+      const en = termEnInput.trim();
+      const zh = termZhInput.trim();
+      if (!en || !zh) {
+        setGlossaryError("请填写英文术语和中文目标译法。");
+        return;
+      }
+      try {
+        await createGlossaryTermApi(paper.id, { term_en: en, term_zh: zh });
+        setTermEnInput("");
+        setTermZhInput("");
+        await refreshGlossary();
+        onAnnounce(`已保存术语：${en} → ${zh}`);
+      } catch (err) {
+        setGlossaryError(err instanceof Error ? err.message : "保存术语失败。");
+      }
+    };
+
+    const handleDeleteGlossary = async (termId: string) => {
+      try {
+        await deleteGlossaryTermApi(termId);
+        await refreshGlossary();
+        onAnnounce("已删除术语");
+      } catch {
+        setGlossaryError("删除术语失败。");
+      }
     };
 
     const handleOpenEditPara = useCallback(
@@ -551,6 +645,14 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       );
     };
 
+    // Sync editDraft when a single-paragraph retranslate job finishes while dialog stays open
+    const editingItem = editingPara ? translationMap.get(editingPara.id) ?? null : null;
+    useEffect(() => {
+      if (editingPara && activeJob?.status === "succeeded" && editingItem?.translation?.text) {
+        setEditDraft(editingItem.translation.text);
+      }
+    }, [editingPara, activeJob?.status, editingItem?.translation?.text]);
+
     return (
       <section
         aria-label="中文译文 PDF 区域"
@@ -562,207 +664,473 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
           height: "100%",
           display: "flex",
           flexDirection: "column",
-          background: "var(--pb-surface)",
+          background: "var(--pb-bg)",
           borderLeft: "1px solid var(--pb-border-light)",
           position: "relative",
         }}
       >
-        {/* Header toolbar for independent Translated PDF */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "6px",
-            flexWrap: "wrap",
-            padding: "6px 10px",
-            borderBottom: "1px solid var(--pb-border-light)",
-            background: "var(--pb-surface)",
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <div
-              role="group"
-              aria-label="译文视图切换"
-              style={{
-                display: "inline-flex",
-                padding: "2px",
-                borderRadius: "6px",
-                background: "var(--pb-surface-subtle)",
-                border: "1px solid var(--pb-border-subtle)",
-                gap: "2px",
-              }}
-            >
+        {/* Dropdown action menu anchored at top-right (0px layout offset so PDFs stay 100% aligned!) */}
+        {menuOpen && (
+          <div
+            ref={menuRef}
+            role="region"
+            aria-label="译文 PDF 操作菜单"
+            data-testid="pb-translated-pdf-menu"
+            style={{
+              position: "absolute",
+              top: "8px",
+              right: "12px",
+              zIndex: 50,
+              width: "min(330px, calc(100% - 24px))",
+              maxHeight: "calc(100% - 24px)",
+              overflowY: "auto",
+              background: "var(--pb-surface)",
+              border: "1px solid var(--pb-border)",
+              borderRadius: "10px",
+              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.18)",
+              padding: "12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+              <span style={{ fontSize: "0.78rem", color: "var(--pb-text-muted)" }}>
+                已译 <strong style={{ color: "var(--pb-text)" }}>{translatedCount}/{nonRefCount}</strong> 段 · 点击译文段落可修改
+              </span>
               <button
                 type="button"
-                data-testid="pb-tr-view-pdf"
-                aria-pressed={viewMode === "pdf"}
-                onClick={() => setViewMode("pdf")}
+                aria-label="关闭操作菜单"
+                onClick={onCloseMenu}
                 style={{
-                  minHeight: "26px",
-                  padding: "2px 8px",
-                  borderRadius: "5px",
+                  minHeight: "24px",
+                  minWidth: "24px",
                   border: "none",
-                  background: viewMode === "pdf" ? "var(--pb-accent)" : "transparent",
-                  color: viewMode === "pdf" ? "var(--pb-accent-contrast)" : "var(--pb-text)",
-                  fontWeight: viewMode === "pdf" ? 600 : 500,
-                  fontSize: "0.76rem",
+                  background: "transparent",
+                  color: "var(--pb-text-muted)",
                   cursor: "pointer",
                 }}
               >
-                译文 PDF
-              </button>
-              <button
-                type="button"
-                data-testid="pb-tr-view-list"
-                aria-pressed={viewMode === "list"}
-                onClick={() => setViewMode("list")}
-                style={{
-                  minHeight: "26px",
-                  padding: "2px 8px",
-                  borderRadius: "5px",
-                  border: "none",
-                  background: viewMode === "list" ? "var(--pb-accent)" : "transparent",
-                  color: viewMode === "list" ? "var(--pb-accent-contrast)" : "var(--pb-text)",
-                  fontWeight: viewMode === "list" ? 600 : 500,
-                  fontSize: "0.76rem",
-                  cursor: "pointer",
-                }}
-              >
-                段落列表
+                ×
               </button>
             </div>
 
-            {viewMode === "pdf" && (
-              <>
-                <button
-                  type="button"
-                  data-testid="pb-pdf-translate-chapter-btn"
-                  disabled={providerNotReady || paper.file_missing}
-                  onClick={() => void handleTranslateCurrentChapter()}
+            {/* Chapter selector */}
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <label
+                htmlFor="pb-tr-chapter-select"
+                style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", whiteSpace: "nowrap" }}
+              >
+                目标章节
+              </label>
+              <select
+                id="pb-tr-chapter-select"
+                data-testid="pb-tr-chapter-select"
+                value={selectedChapterId}
+                onChange={(e) => setSelectedChapterId(e.target.value)}
+                style={{
+                  flex: 1,
+                  minHeight: "28px",
+                  padding: "2px 6px",
+                  borderRadius: "5px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: "var(--pb-text)",
+                  fontSize: "0.78rem",
+                }}
+              >
+                {chapters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}（p{c.page_start}–{c.page_end}）
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Primary actions: Translate chapter, Translate paper, Download PDF */}
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="pb-translate-chapter-btn"
+                disabled={providerNotReady || paper.file_missing}
+                onClick={() => void handleTranslateCurrentChapter()}
+                style={{
+                  flex: 1,
+                  minWidth: "96px",
+                  minHeight: "30px",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background:
+                    providerNotReady || paper.file_missing
+                      ? "var(--pb-border-light)"
+                      : "var(--pb-accent)",
+                  color:
+                    providerNotReady || paper.file_missing
+                      ? "var(--pb-text-muted)"
+                      : "var(--pb-accent-contrast)",
+                  fontWeight: 600,
+                  fontSize: "0.78rem",
+                  cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                }}
+              >
+                翻译当前章节
+              </button>
+              <button
+                type="button"
+                data-testid="pb-translate-paper-btn"
+                disabled={providerNotReady || paper.file_missing}
+                onClick={() => void handleClickPaperTranslate()}
+                style={{
+                  minHeight: "30px",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: providerNotReady ? "var(--pb-text-muted)" : "var(--pb-text)",
+                  fontSize: "0.78rem",
+                  cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                }}
+              >
+                翻译全文
+              </button>
+              {!paper.file_missing && (
+                <a
+                  href={getTranslatedPdfUrl(paper.id, pdfVersion, true)}
+                  download
+                  data-testid="pb-download-translated-pdf"
+                  onClick={onCloseMenu}
                   style={{
-                    minHeight: "28px",
-                    padding: "3px 9px",
-                    borderRadius: "5px",
-                    border: "none",
-                    background:
-                      providerNotReady || paper.file_missing
-                        ? "var(--pb-border-light)"
-                        : "var(--pb-accent)",
-                    color:
-                      providerNotReady || paper.file_missing
-                        ? "var(--pb-text-muted)"
-                        : "var(--pb-accent-contrast)",
-                    fontWeight: 600,
-                    fontSize: "0.76rem",
-                    cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    minHeight: "30px",
+                    padding: "4px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid var(--pb-border-light)",
+                    background: "var(--pb-surface)",
+                    color: "var(--pb-text)",
+                    textDecoration: "none",
+                    fontSize: "0.78rem",
                   }}
                 >
-                  翻译当前章节
+                  下载 PDF
+                </a>
+              )}
+            </div>
+
+            {/* Translation engine */}
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <label
+                htmlFor="pb-tr-engine-select"
+                style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", whiteSpace: "nowrap" }}
+              >
+                翻译引擎
+              </label>
+              <select
+                id="pb-tr-engine-select"
+                data-testid="pb-tr-engine-select"
+                value={translateEngine}
+                onChange={(e) => onChangeTranslateEngine(e.target.value as TranslateEngine)}
+                style={{
+                  flex: 1,
+                  minHeight: "28px",
+                  padding: "2px 6px",
+                  borderRadius: "5px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: "var(--pb-text)",
+                  fontSize: "0.76rem",
+                }}
+              >
+                <option value="default">默认翻译系统</option>
+                <option value="ai">AI 大模型翻译</option>
+              </select>
+            </div>
+
+            {/* Reading order & reparse */}
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <label
+                htmlFor="pb-tr-order-select"
+                style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", whiteSpace: "nowrap" }}
+              >
+                解析顺序
+              </label>
+              <select
+                id="pb-tr-order-select"
+                value={selectedOrder}
+                onChange={(e) => setSelectedOrder(e.target.value as ReadingOrder)}
+                style={{
+                  flex: 1,
+                  minHeight: "28px",
+                  padding: "2px 6px",
+                  borderRadius: "5px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: "var(--pb-text)",
+                  fontSize: "0.76rem",
+                }}
+              >
+                <option value="auto">智能分栏（自动）</option>
+                <option value="top_to_bottom">从上到下</option>
+                <option value="left_to_right">从左到右</option>
+              </select>
+              <button
+                type="button"
+                disabled={reparsingPaper || paper.file_missing}
+                onClick={() => {
+                  onCloseMenu();
+                  void onReparsePaper(selectedOrder);
+                }}
+                style={{
+                  minHeight: "28px",
+                  padding: "2px 8px",
+                  borderRadius: "5px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: "var(--pb-text)",
+                  fontSize: "0.75rem",
+                  cursor: reparsingPaper ? "wait" : "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {reparsingPaper ? "解析中…" : "重新解析"}
+              </button>
+            </div>
+
+            {/* Glossary toggle & inline panel */}
+            <div style={{ borderTop: "1px solid var(--pb-border-subtle)", paddingTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                <button
+                  type="button"
+                  data-testid="pb-toggle-glossary-btn"
+                  aria-expanded={showGlossary}
+                  onClick={() => setShowGlossary((v) => !v)}
+                  style={{
+                    minHeight: "28px",
+                    padding: "2px 9px",
+                    borderRadius: "5px",
+                    border: "1px solid var(--pb-border-light)",
+                    background: showGlossary ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+                    color: showGlossary ? "var(--pb-accent)" : "var(--pb-text)",
+                    fontSize: "0.76rem",
+                    cursor: "pointer",
+                  }}
+                >
+                  术语表 ({glossary.length}) {showGlossary ? "▴" : "▾"}
                 </button>
                 <button
                   type="button"
-                  data-testid="pb-pdf-translate-paper-btn"
-                  disabled={providerNotReady || paper.file_missing}
-                  onClick={() => void handleClickPaperTranslate()}
+                  data-testid="pb-close-translated-pdf-btn"
+                  onClick={() => {
+                    onCloseMenu();
+                    onClose();
+                  }}
                   style={{
                     minHeight: "28px",
-                    padding: "3px 9px",
+                    padding: "2px 9px",
                     borderRadius: "5px",
                     border: "1px solid var(--pb-border-light)",
                     background: "var(--pb-surface)",
-                    color: providerNotReady ? "var(--pb-text-muted)" : "var(--pb-text)",
+                    color: "var(--pb-text-muted)",
                     fontSize: "0.76rem",
-                    cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                    cursor: "pointer",
                   }}
                 >
-                  翻译全文
+                  关闭译文 PDF
                 </button>
-                {!paper.file_missing && (
-                  <a
-                    href={getTranslatedPdfUrl(paper.id, pdfVersion, true)}
-                    download
-                    data-testid="pb-download-translated-pdf"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      minHeight: "28px",
-                      padding: "3px 9px",
-                      borderRadius: "5px",
-                      border: "1px solid var(--pb-border-light)",
-                      background: "var(--pb-surface)",
-                      color: "var(--pb-text)",
-                      textDecoration: "none",
-                      fontSize: "0.76rem",
-                    }}
-                  >
-                    下载 PDF
-                  </a>
-                )}
-              </>
-            )}
-          </div>
+              </div>
 
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            <span style={{ fontSize: "0.74rem", color: "var(--pb-text-muted)" }}>
-              已译 {translatedIds.size}/{nonRefCount} 段{viewMode === "pdf" ? " · 点击段落可修改" : ""}
-            </span>
+              {showGlossary && (
+                <div
+                  data-testid="pb-glossary-panel"
+                  style={{
+                    padding: "8px",
+                    borderRadius: "6px",
+                    border: "1px solid var(--pb-border-light)",
+                    background: "var(--pb-surface-subtle)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <form onSubmit={(e) => void handleAddGlossary(e)} style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      data-testid="pb-glossary-en-input"
+                      aria-label="英文术语"
+                      placeholder="英文术语"
+                      value={termEnInput}
+                      onChange={(e) => setTermEnInput(e.target.value)}
+                      style={{
+                        flex: 1,
+                        minWidth: "90px",
+                        minHeight: "28px",
+                        padding: "2px 6px",
+                        borderRadius: "4px",
+                        border: "1px solid var(--pb-border-light)",
+                        background: "var(--pb-surface)",
+                        color: "var(--pb-text)",
+                        fontSize: "0.76rem",
+                      }}
+                    />
+                    <input
+                      type="text"
+                      data-testid="pb-glossary-zh-input"
+                      aria-label="中文目标译法"
+                      placeholder="中文译法"
+                      value={termZhInput}
+                      onChange={(e) => setTermZhInput(e.target.value)}
+                      style={{
+                        flex: 1,
+                        minWidth: "84px",
+                        minHeight: "28px",
+                        padding: "2px 6px",
+                        borderRadius: "4px",
+                        border: "1px solid var(--pb-border-light)",
+                        background: "var(--pb-surface)",
+                        color: "var(--pb-text)",
+                        fontSize: "0.76rem",
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      data-testid="pb-glossary-save-btn"
+                      style={{
+                        minHeight: "28px",
+                        padding: "2px 9px",
+                        borderRadius: "4px",
+                        border: "none",
+                        background: "var(--pb-accent)",
+                        color: "var(--pb-accent-contrast)",
+                        fontWeight: 600,
+                        fontSize: "0.75rem",
+                        cursor: "pointer",
+                      }}
+                    >
+                      保存
+                    </button>
+                  </form>
+                  {glossaryError && (
+                    <div role="alert" style={{ fontSize: "0.74rem", color: "var(--pb-danger)" }}>
+                      {glossaryError}
+                    </div>
+                  )}
+                  {glossary.length === 0 ? (
+                    <div style={{ fontSize: "0.74rem", color: "var(--pb-text-muted)" }}>
+                      暂无术语，添加后将在翻译与校验时统一译法。
+                    </div>
+                  ) : (
+                    <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      {glossary.map((g) => (
+                        <li
+                          key={g.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "6px",
+                            fontSize: "0.76rem",
+                            padding: "3px 6px",
+                            borderRadius: "4px",
+                            background: "var(--pb-surface)",
+                          }}
+                        >
+                          <span>
+                            <strong>{g.term_en}</strong> → {g.term_zh}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`删除术语 ${g.term_en}`}
+                            onClick={() => void handleDeleteGlossary(g.id)}
+                            style={{
+                              minHeight: "22px",
+                              minWidth: "22px",
+                              border: "none",
+                              background: "transparent",
+                              color: "var(--pb-danger)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Floating status / batch progress pill (position: absolute -> 0px vertical shift!) */}
+        {statusError && (
+          <div
+            role="alert"
+            style={{
+              position: "absolute",
+              top: "10px",
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 36,
+              padding: "6px 12px",
+              borderRadius: "8px",
+              background: "var(--pb-danger-bg)",
+              color: "var(--pb-danger)",
+              border: "1px solid var(--pb-danger)",
+              boxShadow: "var(--pb-shadow-md)",
+              fontSize: "0.78rem",
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+            }}
+          >
+            <span>{statusError}</span>
             <button
               type="button"
-              aria-label="关闭译文 PDF"
-              onClick={onClose}
-              style={{
-                minHeight: "26px",
-                minWidth: "26px",
-                padding: "2px 6px",
-                borderRadius: "5px",
-                border: "1px solid transparent",
-                background: "transparent",
-                color: "var(--pb-text-muted)",
-                cursor: "pointer",
-              }}
+              aria-label="关闭错误提示"
+              onClick={() => setStatusError(null)}
+              style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer" }}
             >
               ×
             </button>
           </div>
-        </div>
-
-        {/* Status / batch progress bar in PDF view */}
-        {viewMode === "pdf" && statusError && (
-          <div
-            role="alert"
-            style={{
-              padding: "6px 10px",
-              background: "var(--pb-danger-soft)",
-              color: "var(--pb-danger)",
-              fontSize: "0.78rem",
-              borderBottom: "1px solid var(--pb-danger)",
-            }}
-          >
-            {statusError}
-          </div>
         )}
 
-        {viewMode === "pdf" &&
-          activeJob &&
-          (activeJob.status === "queued" || activeJob.status === "running") && (
-            <div
-              data-testid="pb-pdf-translate-progress"
-              style={{
-                padding: "6px 10px",
-                background: "var(--pb-ai-bg)",
-                borderBottom: "1px solid var(--pb-border-light)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "8px",
-                fontSize: "0.78rem",
-              }}
-            >
-              <span>{activeJob.progress_text || "正在翻译并生成译文 PDF…"}</span>
+        {activeJob && (
+          <div
+            data-testid="pb-batch-translate-job"
+            data-job-status={activeJob.status}
+            style={{
+              position: "absolute",
+              top: "10px",
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 35,
+              maxWidth: "calc(100% - 28px)",
+              padding: "6px 12px",
+              borderRadius: "999px",
+              background: "var(--pb-surface)",
+              border: "1px solid var(--pb-border)",
+              boxShadow: "0 4px 14px rgba(15, 23, 42, 0.14)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              fontSize: "0.78rem",
+            }}
+          >
+            <span>
+              {activeJob.status === "succeeded"
+                ? "译文 PDF 已更新"
+                : activeJob.status === "failed"
+                  ? activeJob.error?.message || "翻译失败"
+                  : activeJob.progress_text || "正在翻译并生成译文 PDF…"}
+            </span>
+            {(activeJob.status === "queued" || activeJob.status === "running") ? (
               <button
                 type="button"
+                data-testid="pb-cancel-translate-job-btn"
                 onClick={async () => {
                   try {
                     const updated = await cancelJob(activeJob.id);
@@ -776,9 +1144,9 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 style={{
                   minHeight: "24px",
                   padding: "1px 8px",
-                  borderRadius: "4px",
+                  borderRadius: "999px",
                   border: "1px solid var(--pb-border)",
-                  background: "var(--pb-surface)",
+                  background: "var(--pb-surface-subtle)",
                   color: "var(--pb-text)",
                   fontSize: "0.74rem",
                   cursor: "pointer",
@@ -786,81 +1154,74 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               >
                 取消
               </button>
-            </div>
-          )}
-
-        {/* Body: Real Chinese-replaced PDF OR Bilingual Paragraph List */}
-        {viewMode === "list" ? (
-          <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px", minHeight: 0 }}>
-            <TranslationPanel
-              paperId={paper.id}
-              chapters={chapters}
-              activeChapterId={activeChapterId}
-              providerSettings={providerSettings}
-              paperFileMissing={paper.file_missing}
-              readingOrder={readingOrder}
-              reparsingPaper={reparsingPaper}
-              translateEngine={translateEngine}
-              onChangeTranslateEngine={onChangeTranslateEngine}
-              onReparsePaper={onReparsePaper}
-              onTranslationsUpdated={() => {
-                void refreshTranslationMap();
-                setPdfVersion((v) => v + 1);
-              }}
-              withCloudConsent={withCloudConsent}
-              onJumpToParagraph={onJumpToParagraph}
-              onAnnounce={onAnnounce}
-            />
-          </div>
-        ) : (
-          <div
-            ref={scrollRef}
-            data-testid="pb-translated-pdf-scroll"
-            onScroll={() => {
-              const el = scrollRef.current;
-              if (!el || externalSyncRef.current) return;
-              onSyncScrollTop(el.scrollTop);
-            }}
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflow: "auto",
-              padding: "16px 12px 48px",
-              background: "var(--pb-canvas-bg)",
-              position: "relative",
-            }}
-          >
-            {paper.file_missing ? (
-              <div style={{ padding: "40px", textAlign: "center", color: "var(--pb-text-muted)" }}>
-                原始 PDF 文件已丢失，无法生成译文 PDF。
-              </div>
-            ) : !pdfDoc ? (
-              <div style={{ padding: "40px", textAlign: "center", color: "var(--pb-text-muted)" }}>
-                {pdfLoading ? "正在生成中文译文 PDF…" : "正在加载译文 PDF…"}
-              </div>
             ) : (
-              Array.from({ length: paper.page_count }, (_, idx) => {
-                const pageNum = idx + 1;
-                const isNear = Math.abs(pageNum - currentPage) <= 1;
-                return (
-                  <TranslatedPageSlot
-                    key={`tr-pg-${pageNum}`}
-                    pdfDoc={pdfDoc}
-                    pageNumber={pageNum}
-                    scale={scale}
-                    baseWidth={pageDims.width}
-                    baseHeight={pageDims.height}
-                    isNearViewport={isNear}
-                    pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
-                    translatedIds={translatedIds}
-                    editingParaId={editingPara?.id ?? null}
-                    onClickParagraph={handleOpenEditPara}
-                  />
-                );
-              })
+              <button
+                type="button"
+                aria-label="关闭翻译状态提示"
+                onClick={() => setActiveJob(null)}
+                style={{
+                  minHeight: "22px",
+                  minWidth: "22px",
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--pb-text-muted)",
+                  cursor: "pointer",
+                }}
+              >
+                ×
+              </button>
             )}
           </div>
         )}
+
+        {/* Side-by-side Chinese-replaced PDF scroll area (matches Reader.tsx padding & top=0 identically!) */}
+        <div
+          ref={scrollRef}
+          data-testid="pb-translated-pdf-scroll"
+          onScroll={() => {
+            const el = scrollRef.current;
+            if (!el || externalSyncRef.current) return;
+            onSyncScrollTop(el.scrollTop);
+          }}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: "auto",
+            padding: "16px 12px 48px",
+            background: "var(--pb-bg)",
+            position: "relative",
+          }}
+        >
+          {paper.file_missing ? (
+            <div style={{ padding: "40px", textAlign: "center", color: "var(--pb-text-muted)" }}>
+              原始 PDF 文件已丢失，无法生成译文 PDF。
+            </div>
+          ) : !pdfDoc ? (
+            <div style={{ padding: "40px", textAlign: "center", color: "var(--pb-text-muted)" }}>
+              {pdfLoading ? "正在生成中文译文 PDF…" : "正在加载译文 PDF…"}
+            </div>
+          ) : (
+            Array.from({ length: paper.page_count }, (_, idx) => {
+              const pageNum = idx + 1;
+              const isNear = Math.abs(pageNum - currentPage) <= 1;
+              return (
+                <TranslatedPageSlot
+                  key={`tr-pg-${pageNum}`}
+                  pdfDoc={pdfDoc}
+                  pageNumber={pageNum}
+                  scale={scale}
+                  baseWidth={pageDims.width}
+                  baseHeight={pageDims.height}
+                  isNearViewport={isNear}
+                  pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
+                  translationMap={translationMap}
+                  editingParaId={editingPara?.id ?? null}
+                  onClickParagraph={handleOpenEditPara}
+                />
+              );
+            })
+          )}
+        </div>
 
         {/* Inline Translation Editor Overlay (edit any paragraph directly on the Translated PDF!) */}
         {editingPara && (
@@ -879,13 +1240,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               alignItems: "center",
               justifyContent: "center",
               padding: "16px",
-              zIndex: 40,
+              zIndex: 45,
             }}
           >
             <div
               style={{
                 width: "min(520px, 96%)",
-                maxHeight: "82%",
+                maxHeight: "84%",
                 overflowY: "auto",
                 background: "var(--pb-surface)",
                 border: "1px solid var(--pb-border)",
@@ -898,9 +1259,25 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong style={{ fontSize: "0.92rem" }}>
-                  修改第 {editingPara.page} 页段落译文
-                </strong>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  <strong style={{ fontSize: "0.92rem" }}>
+                    修改第 {editingPara.page} 页段落译文
+                  </strong>
+                  {editingPara.has_formula && (
+                    <span
+                      style={{
+                        fontSize: "0.72rem",
+                        padding: "1px 6px",
+                        borderRadius: "999px",
+                        background: "var(--pb-warn-bg)",
+                        color: "var(--pb-warn)",
+                        fontWeight: 600,
+                      }}
+                    >
+                      ∑ 公式提示
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   aria-label="关闭译文编辑"
@@ -936,12 +1313,54 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 {editingPara.text}
               </div>
 
+              {editingItem?.translation && editingItem.translation.term_issues.length > 0 && (
+                <div
+                  data-testid={`pb-term-warning-${editingPara.id}`}
+                  style={{
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    background: "var(--pb-warn-bg)",
+                    border: "1px solid var(--pb-warn)",
+                    color: "var(--pb-warn)",
+                    fontSize: "0.78rem",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    ⚠ {editingItem.translation.term_issues.map((t) => t.message).join("；")}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`pb-retranslate-para-${editingPara.id}`}
+                    disabled={providerNotReady}
+                    onClick={() => void handleRetranslateEditingPara()}
+                    style={{
+                      minHeight: "26px",
+                      padding: "2px 9px",
+                      borderRadius: "5px",
+                      border: "1px solid var(--pb-warn)",
+                      background: "var(--pb-surface)",
+                      color: "var(--pb-text)",
+                      fontSize: "0.75rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    按术语表重译该段
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="pb-pdf-edit-tr-textarea"
                   style={{ display: "block", fontSize: "0.8rem", fontWeight: 600, marginBottom: "4px" }}
                 >
-                  中文译文（保存后将立即替换到译文 PDF 对应位置）
+                  中文译文（保存后立即更新译文 PDF）
                 </label>
                 <textarea
                   id="pb-pdf-edit-tr-textarea"
@@ -964,15 +1383,22 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               </div>
 
               {editError && (
-                <div role="alert" style={{ color: "var(--pb-danger)", fontSize: "0.78rem" }}>
+                <div role="alert" style={{ fontSize: "0.78rem", color: "var(--pb-danger)" }}>
                   {editError}
                 </div>
               )}
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                }}
+              >
                 <button
                   type="button"
-                  data-testid="pb-pdf-retranslate-btn"
                   disabled={providerNotReady || savingEdit}
                   onClick={() => void handleRetranslateEditingPara()}
                   style={{
@@ -988,8 +1414,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 >
                   重新翻译该段
                 </button>
-
-                <div style={{ display: "inline-flex", gap: "6px" }}>
+                <div style={{ display: "inline-flex", gap: "8px" }}>
                   <button
                     type="button"
                     onClick={() => setEditingPara(null)}
@@ -1031,21 +1456,27 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
           </div>
         )}
 
+        {/* Step 1: Full-paper translation confirmation */}
         {paperConfirmPreview && (
           <ConfirmDialog
             testId="pb-translate-confirm-dialog"
             title="确认翻译全文"
             description={
-              <p style={{ margin: 0 }}>
-                将为 <strong>{paperConfirmPreview.scope_label}</strong> 翻译{" "}
-                <strong>{paperConfirmPreview.paragraph_count} 段</strong>（约{" "}
-                <strong>{paperConfirmPreview.char_count} 字符</strong>）并生成中文译文 PDF。
-              </p>
+              <div>
+                <p style={{ margin: "0 0 6px" }}>
+                  即将翻译全文正文（自动跳过参考文献），共计{" "}
+                  <strong>{paperConfirmPreview.paragraph_count} 段</strong>、约{" "}
+                  <strong>{paperConfirmPreview.char_count} 字符</strong>。
+                </p>
+                <p style={{ margin: 0, fontSize: "0.84rem", color: "var(--pb-text-muted)" }}>
+                  翻译完成后将自动生成并更新中文译文 PDF；运行期间可随时取消，已完成的译文会保留。
+                </p>
+              </div>
             }
             onCancel={() => setPaperConfirmPreview(null)}
             actions={[
               {
-                id: "cancel-paper-translate",
+                id: "cancel",
                 label: "取消",
                 variant: "secondary",
                 autoFocus: true,
@@ -1053,15 +1484,15 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               },
               {
                 id: "start-paper-translate",
-                label: "开始翻译全文",
+                label: "继续翻译全文",
                 variant: "primary",
                 onClick: () => {
-                  const pv = paperConfirmPreview;
+                  const p = paperConfirmPreview;
                   setPaperConfirmPreview(null);
-                  if (pv.needs_extra_confirm) {
-                    setExtraCloudConfirmPreview(pv);
+                  if (p.needs_extra_confirm) {
+                    setExtraCloudConfirmPreview(p);
                   } else {
-                    void dispatchPaperTranslate(pv);
+                    void dispatchPaperTranslate(p);
                   }
                 },
               },
@@ -1069,20 +1500,23 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
           />
         )}
 
+        {/* Step 2: Extra cloud cost confirmation */}
         {extraCloudConfirmPreview && (
           <ConfirmDialog
             testId="pb-translate-extra-confirm-dialog"
-            title="云端长文本额外确认"
+            title="云端长文本翻译二次确认"
             description={
               <p style={{ margin: 0 }}>
-                本次全文翻译约 <strong>{extraCloudConfirmPreview.char_count} 字符</strong>，超过阈值{" "}
-                <strong>{extraCloudConfirmPreview.confirm_chars} 字符</strong>，请确认继续。
+                本次全文翻译共{" "}
+                <strong>{extraCloudConfirmPreview.char_count} 字符</strong>，已超过云端提示阈值（
+                {extraCloudConfirmPreview.confirm_chars} 字符）。确认发送到云端提供方{" "}
+                <strong>{providerSettings?.name ?? "云端模型"}</strong> 开始翻译吗？
               </p>
             }
             onCancel={() => setExtraCloudConfirmPreview(null)}
             actions={[
               {
-                id: "cancel-extra-confirm",
+                id: "cancel",
                 label: "取消",
                 variant: "secondary",
                 autoFocus: true,
@@ -1093,9 +1527,9 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 label: "确认发送并翻译",
                 variant: "primary",
                 onClick: () => {
-                  const pv = extraCloudConfirmPreview;
+                  const p = extraCloudConfirmPreview;
                   setExtraCloudConfirmPreview(null);
-                  void dispatchPaperTranslate(pv);
+                  void dispatchPaperTranslate(p);
                 },
               },
             ]}

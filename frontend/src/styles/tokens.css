@@ -380,6 +380,11 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
   background: rgba(37, 99, 235, 0.12);
 }
 
+.pb-translated-para-hit.is-term-warn {
+  border: 1.5px dashed rgba(217, 119, 6, 0.65);
+  background: rgba(254, 243, 199, 0.22);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
