@@ -240,6 +240,7 @@ export function SelectionToolbar({
       role="toolbar"
       aria-label="选区操作工具条"
       data-testid="pb-selection-toolbar"
+      data-selected-text={selection.text}
       onKeyDown={handleArrowNav}
       onMouseDown={(e) => {
         // Keep browser text selection highlight visible while interacting with dropdown buttons
@@ -252,19 +253,19 @@ export function SelectionToolbar({
         top: `${pos.top}px`,
         left: `${pos.left}px`,
         zIndex: 950,
-        maxWidth: "min(440px, calc(100vw - 24px))",
+        maxWidth: "min(400px, calc(100vw - 24px))",
         background: "var(--pb-surface)",
         border: "1px solid var(--pb-border)",
         borderRadius: "10px",
         boxShadow: "0 10px 28px rgba(15, 23, 42, 0.16)",
-        padding: "7px 9px",
+        padding: "6px 8px",
         display: "flex",
         flexDirection: "column",
         gap: "7px",
       }}
     >
-      {/* Row 1: Compact action buttons (Explain / Ask / Translate / Mark / Close) */}
-      <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+      {/* Row 1: Compact action buttons only (Explain / Ask / Translate / Mark / Close) */}
+      <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "nowrap" }}>
         <button
           type="button"
           data-pb-toolbar-primary="1"
@@ -317,26 +318,6 @@ export function SelectionToolbar({
           标记
         </button>
 
-        <span
-          data-testid="pb-selection-preview-text"
-          title={selection.text}
-          style={{
-            flex: 1,
-            minWidth: "48px",
-            maxWidth: "150px",
-            fontSize: "0.74rem",
-            color: "var(--pb-text-muted)",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            paddingLeft: "4px",
-            fontFamily: "var(--pb-font-serif)",
-          }}
-        >
-          “{selection.text.slice(0, 48)}
-          {selection.text.length > 48 ? "…" : ""}”
-        </span>
-
         <button
           type="button"
           data-pb-toolbar-primary="1"
@@ -352,6 +333,7 @@ export function SelectionToolbar({
             color: "var(--pb-text-muted)",
             cursor: "pointer",
             flexShrink: 0,
+            marginLeft: "auto",
           }}
         >
           ×

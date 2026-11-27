@@ -68,6 +68,7 @@ interface ReaderProps {
   initialSession: ReadingSession | null;
   paragraphs: ParagraphItem[];
   notes: NoteItem[];
+  chapterScopeIds?: Set<string> | null;
   onClickMark: (note: NoteItem, rect: { top: number; left: number; bottom: number }) => void;
   onDismissMark: () => void;
   onOpenImport: () => void;
@@ -97,6 +98,7 @@ interface PdfPageCanvasProps {
   onActivatePara: (para: ParagraphItem) => void;
   activeHighlight: ActiveHighlight | null;
   pinnedBboxes: number[][];
+  chapterScopeIds?: Set<string> | null;
 }
 
 const PdfPageSlot = React.memo(function PdfPageSlot({
@@ -116,6 +118,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
   onActivatePara,
   activeHighlight,
   pinnedBboxes,
+  chapterScopeIds,
 }: PdfPageCanvasProps): React.ReactElement {
   const pageElRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -298,6 +301,55 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
     };
   }, [hasPageHighlight, activeHighlight?.kind, pageHighlightBboxes, scale]);
 
+  // Dashed blue frame(s) indicating the active Q&A chapter scope on this page (column-aware so 2-col layouts never enclose unrelated columns)
+  const chapterScopeFrames = useMemo(() => {
+    if (!chapterScopeIds || chapterScopeIds.size === 0) return [];
+    const bbs: number[][] = [];
+    for (const p of pageParagraphs) {
+      if (p.kind === "reference" || !chapterScopeIds.has(p.chapter_id)) continue;
+      for (const bb of filterBboxesForPage(p.bboxes, p.page, pageNumber)) {
+        bbs.push(bb);
+      }
+    }
+    if (!bbs.length) return [];
+
+    const midX = baseWidth * 0.5;
+    const fullBbs: number[][] = [];
+    const leftBbs: number[][] = [];
+    const rightBbs: number[][] = [];
+    for (const bb of bbs) {
+      if (bb[0] < midX - 10 && bb[2] > midX + 10) {
+        fullBbs.push(bb);
+      } else if (bb[2] <= midX + 10) {
+        leftBbs.push(bb);
+      } else {
+        rightBbs.push(bb);
+      }
+    }
+
+    const toFrame = (group: number[][]) => {
+      const minX = Math.min(...group.map((b) => b[0]));
+      const minY = Math.min(...group.map((b) => b[1]));
+      const maxX = Math.max(...group.map((b) => b[2]));
+      const maxY = Math.max(...group.map((b) => b[3]));
+      return {
+        left: minX * scale - 4,
+        top: minY * scale - 3,
+        width: Math.max(12, (maxX - minX) * scale + 8),
+        height: Math.max(12, (maxY - minY) * scale + 6),
+      };
+    };
+
+    if (fullBbs.length > 0 && (leftBbs.length === 0 || rightBbs.length === 0)) {
+      return [toFrame(bbs)];
+    }
+    const frames = [];
+    if (fullBbs.length > 0) frames.push(toFrame(fullBbs));
+    if (leftBbs.length > 0) frames.push(toFrame(leftBbs));
+    if (rightBbs.length > 0) frames.push(toFrame(rightBbs));
+    return frames;
+  }, [chapterScopeIds, pageParagraphs, pageNumber, baseWidth, scale]);
+
   return (
     <div
       ref={pageElRef}
@@ -353,6 +405,21 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
       ) : isNearViewport ? (
         <>
           <canvas ref={canvasRef} style={{ display: "block" }} />
+
+          {/* Q&A current-chapter scope dashed frame (same visual language as search frame) */}
+          {chapterScopeFrames.map((f, i) => (
+            <div
+              key={`chscope-${i}`}
+              data-testid={i === 0 ? "pb-chapter-scope-frame" : undefined}
+              className="pb-search-para-frame"
+              style={{
+                left: `${f.left}px`,
+                top: `${f.top}px`,
+                width: `${f.width}px`,
+                height: `${f.height}px`,
+              }}
+            />
+          ))}
 
           {/* Layer 1: active jump highlights — cleanly distinguished between search keyword, TOC chapter, and passage */}
           {activeHighlight?.kind === "search" ? (
@@ -552,6 +619,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     initialSession,
     paragraphs,
     notes,
+    chapterScopeIds,
     onClickMark,
     onDismissMark,
     onOpenImport,
@@ -1638,6 +1706,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               onActivatePara={handleActivatePara}
               activeHighlight={activeHighlight}
               pinnedBboxes={combinedPinnedOnPage}
+              chapterScopeIds={chapterScopeIds}
             />
           );
         })

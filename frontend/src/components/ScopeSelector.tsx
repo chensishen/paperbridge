@@ -22,12 +22,6 @@ export function ScopeSelector({
     { key: "paper", title: "全文" },
   ];
 
-  const activeInfo = scopes ? scopes[selectedScope] : null;
-  const previewText =
-    activeInfo && activeInfo.available
-      ? `${activeInfo.label ?? selectedScope}（共 ${activeInfo.paragraph_count} 段）`
-      : activeInfo?.reason ?? "正在计算范围…";
-
   return (
     <div
       data-testid="pb-scope-controls"
@@ -41,76 +35,59 @@ export function ScopeSelector({
         flexShrink: 0,
       }}
     >
-      {/* Scope Segmented Control */}
-      <div role="radiogroup" aria-label="问答范围选择" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(3, 1fr)",
-            gap: "4px",
-            padding: "3px",
-            borderRadius: "8px",
-            background: "var(--pb-surface-subtle)",
-            border: "1px solid var(--pb-border-subtle)",
-          }}
-        >
-          {options.map((opt) => {
-            const info = scopes?.[opt.key];
-            const available = info ? info.available : opt.key !== "selection";
-            const checked = selectedScope === opt.key && available;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                role="radio"
-                tabIndex={0}
-                aria-checked={checked}
-                aria-disabled={!available}
-                title={!available && info?.reason ? info.reason : undefined}
-                data-testid={`pb-scope-radio-${opt.key}`}
-                onClick={() => {
-                  if (available) onChangeScope(opt.key);
-                }}
-                style={{
-                  minHeight: "30px",
-                  padding: "4px 6px",
-                  borderRadius: "6px",
-                  border: checked ? "1px solid var(--pb-accent)" : "1px solid transparent",
-                  background: checked ? "var(--pb-surface)" : "transparent",
-                  color: !available
-                    ? "var(--pb-text-muted)"
-                    : checked
-                      ? "var(--pb-accent)"
-                      : "var(--pb-text)",
-                  fontWeight: checked ? 600 : 500,
-                  fontSize: "0.8rem",
-                  boxShadow: checked ? "var(--pb-shadow-sm)" : "none",
-                  cursor: available ? "pointer" : "not-allowed",
-                  opacity: available ? 1 : 0.72,
-                }}
-              >
-                {opt.title}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Active context summary chip */}
-        <div
-          data-testid="pb-scope-preview"
-          style={{
-            fontSize: "0.78rem",
-            padding: "6px 9px",
-            borderRadius: "6px",
-            background: "var(--pb-ai-bg)",
-            border: "1px solid var(--pb-border-subtle)",
-            color: "var(--pb-text)",
-            lineHeight: 1.4,
-          }}
-        >
-          <span style={{ color: "var(--pb-text-muted)", fontWeight: 500 }}>本次范围：</span>
-          <strong>{previewText}</strong>
-        </div>
+      {/* Scope Segmented Control — scope is reflected visually on the PDF (selection highlight / dashed chapter frame / none for full paper) */}
+      <div
+        role="radiogroup"
+        aria-label="问答范围选择"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: "4px",
+          padding: "3px",
+          borderRadius: "8px",
+          background: "var(--pb-surface-subtle)",
+          border: "1px solid var(--pb-border-subtle)",
+        }}
+      >
+        {options.map((opt) => {
+          const info = scopes?.[opt.key];
+          const available = info ? info.available : opt.key !== "selection";
+          const checked = selectedScope === opt.key && available;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              role="radio"
+              tabIndex={0}
+              aria-checked={checked}
+              aria-disabled={!available}
+              title={!available && info?.reason ? info.reason : info?.label ?? undefined}
+              data-testid={`pb-scope-radio-${opt.key}`}
+              onClick={() => {
+                if (available) onChangeScope(opt.key);
+              }}
+              style={{
+                minHeight: "30px",
+                padding: "4px 6px",
+                borderRadius: "6px",
+                border: checked ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                background: checked ? "var(--pb-surface)" : "transparent",
+                color: !available
+                  ? "var(--pb-text-muted)"
+                  : checked
+                    ? "var(--pb-accent)"
+                    : "var(--pb-text)",
+                fontWeight: checked ? 600 : 500,
+                fontSize: "0.8rem",
+                boxShadow: checked ? "var(--pb-shadow-sm)" : "none",
+                cursor: available ? "pointer" : "not-allowed",
+                opacity: available ? 1 : 0.72,
+              }}
+            >
+              {opt.title}
+            </button>
+          );
+        })}
       </div>
 
       {scopes && !scopes.provider.ready && (

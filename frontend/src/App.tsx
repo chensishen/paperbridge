@@ -438,6 +438,25 @@ export function App(): React.ReactElement {
     return covering.length > 0 ? covering[covering.length - 1] : chapters[0];
   }, [chapters, paragraphs, currentPage, scrollRatio, activeHighlight, effectiveAnchor]);
 
+  // Compute active chapter + descendant subtree IDs for dashed-frame visualization when Q&A scope is "chapter"
+  const chapterScopeIds = useMemo(() => {
+    if (rightCollapsed || rightTab !== "qa" || selectedScope !== "chapter" || !activeChapter) {
+      return null;
+    }
+    const ids = new Set<string>([activeChapter.id]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const ch of chapters) {
+        if (ch.parent_id && ids.has(ch.parent_id) && !ids.has(ch.id)) {
+          ids.add(ch.id);
+          changed = true;
+        }
+      }
+    }
+    return ids;
+  }, [rightCollapsed, rightTab, selectedScope, activeChapter, chapters]);
+
   // Refresh GET /api/papers/{id}/scopes debounced <= 150ms (spec <= 200ms, §9.7, T-58)
   useEffect(() => {
     if (!currentPaper) {
@@ -1959,6 +1978,7 @@ export function App(): React.ReactElement {
               initialSession={initialSession}
               paragraphs={paragraphs}
               notes={notes}
+              chapterScopeIds={chapterScopeIds}
               onClickMark={(note, rect) => {
                 setSelection(null);
                 setActiveMarkPopover({ noteId: note.id, rect });
@@ -2050,7 +2070,12 @@ export function App(): React.ReactElement {
               <ScopeSelector
                 selectedScope={selectedScope}
                 scopes={scopes}
-                onChangeScope={setSelectedScope}
+                onChangeScope={(nextScope) => {
+                  setSelectedScope(nextScope);
+                  if (nextScope !== "selection") {
+                    setPinnedSelection(null);
+                  }
+                }}
               />
             )}
 

@@ -76,12 +76,16 @@ test("Clean paper (zero unsolicited badges), smart word/sentence/paragraph selec
   await pageInput.press("Enter");
   await selectPartialTextOnPage(page, 5, "twelve identical");
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
-  await expect(page.getByTestId("pb-selection-preview-text")).toHaveText("“twelve identical”");
-  // Selection toolbar is a floating dropdown positioned directly below the selected text, with Mark consolidated (no duplicate Save)!
+  await expect(page.getByTestId("pb-selection-toolbar")).toHaveAttribute(
+    "data-selected-text",
+    "twelve identical"
+  );
+  // Selection toolbar is a compact floating dropdown with NO right-side text preview and NO duplicate Save!
+  await expect(page.getByTestId("pb-selection-preview-text")).toHaveCount(0);
   await expect(page.getByTestId("pb-selection-toolbar").getByRole("button", { name: "保存" })).toHaveCount(0);
   const tbBox = await page.getByTestId("pb-selection-toolbar").boundingBox();
   expect((tbBox?.y ?? 0)).toBeGreaterThan(80);
-  expect((tbBox?.width ?? 999)).toBeLessThan(500);
+  expect((tbBox?.width ?? 999)).toBeLessThan(360);
 
   // 2b. Double-click triggers smart word/sentence/paragraph snapping ("identic" -> "identical")!
   const page5 = page.getByTestId("pb-pdf-page-5");
@@ -112,13 +116,17 @@ test("Clean paper (zero unsolicited badges), smart word/sentence/paragraph selec
   });
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
   await expect(page.getByTestId("pb-unit-word")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("pb-selection-preview-text")).toContainText("identical");
+  await expect(page.getByTestId("pb-selection-toolbar")).toHaveAttribute(
+    "data-selected-text",
+    /identical/
+  );
 
   // Switch unit to Sentence ("句") and Paragraph ("段") in 1 click!
   await page.getByTestId("pb-unit-sentence").click();
   await expect(page.getByTestId("pb-unit-sentence")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("pb-selection-preview-text")).toContainText(
-    "The encoder stacks twelve identical"
+  await expect(page.getByTestId("pb-selection-toolbar")).toHaveAttribute(
+    "data-selected-text",
+    /The encoder stacks twelve identical/
   );
 
   await page.getByTestId("pb-unit-paragraph").click();
