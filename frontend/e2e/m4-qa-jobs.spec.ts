@@ -114,12 +114,12 @@ test("T-23, T-26, T-32, T-33, T-38, T-58, T-59, T-60, T-61: scoped QA, explain l
   await page.getByTestId("pb-scope-radio-paper").click();
   await expect(newestCard).toContainText("选中文本 · 第 5 页");
 
-  // T-32 & T-61: Jump to page 1, then click "在原文中查看" on evidence card -> jumps to p.5 with highlight containing quote prefix, then return restores p.1!
+  // T-32 & T-61: Jump to page 1, then click "定位" on evidence card -> jumps to p.5 with exact quote highlight, then return restores p.1!
   await pageInput.fill("1");
   await pageInput.press("Enter");
   await expect(pageInput).toHaveValue("1");
 
-  const firstEvJump = newestCard.getByRole("button", { name: "在原文中查看" }).first();
+  const firstEvJump = newestCard.getByRole("button", { name: "定位" }).first();
   await firstEvJump.click();
   await expect(pageInput).toHaveValue("5");
   const activeHl = page.getByTestId("pb-active-highlight");

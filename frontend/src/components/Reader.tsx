@@ -127,6 +127,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
   const [textLayerVersion, setTextLayerVersion] = useState(0);
   const [markRects, setMarkRects] = useState<Array<{ note: NoteItem; rects: PageRelativeRect[] }>>([]);
   const [searchMatchRects, setSearchMatchRects] = useState<PageRelativeRect[]>([]);
+  const [evidenceQuoteRects, setEvidenceQuoteRects] = useState<PageRelativeRect[]>([]);
 
   const widthPx = Math.round(baseWidth * scale);
   const heightPx = Math.round(baseHeight * scale);
@@ -301,7 +302,33 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
     };
   }, [hasPageHighlight, activeHighlight?.kind, pageHighlightBboxes, scale]);
 
-  // Dashed blue frame(s) indicating the active Q&A chapter scope on this page (column-aware so 2-col layouts never enclose unrelated columns)
+  // Compute exact text-level highlight rects for Q&A evidence quote (highlights ONLY cited text, NOT entire paragraph!)
+  useEffect(() => {
+    if (
+      !isNearViewport ||
+      !activeHighlight ||
+      activeHighlight.kind !== "evidence" ||
+      pageHighlightBboxes.length === 0 ||
+      !activeHighlight.quote
+    ) {
+      setEvidenceQuoteRects([]);
+      return;
+    }
+    const textContainer = textLayerRef.current;
+    const pageEl = pageElRef.current;
+    if (!textContainer || !pageEl) {
+      setEvidenceQuoteRects([]);
+      return;
+    }
+    const rects = findQuoteRectsInTextLayer(textContainer, pageEl, activeHighlight.quote, {
+      pageEl,
+      scale,
+      bboxes: pageHighlightBboxes,
+    });
+    setEvidenceQuoteRects(rects);
+  }, [isNearViewport, activeHighlight, pageHighlightBboxes, scale, textLayerVersion]);
+
+  // Dashed blue frame(s) indicating the active Q&A chapter scope on this page — guaranteed ZERO overlap!
   const chapterScopeFrames = useMemo(() => {
     if (!chapterScopeIds || chapterScopeIds.size === 0) return [];
     const bbs: number[][] = [];
@@ -312,20 +339,6 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
       }
     }
     if (!bbs.length) return [];
-
-    const midX = baseWidth * 0.5;
-    const fullBbs: number[][] = [];
-    const leftBbs: number[][] = [];
-    const rightBbs: number[][] = [];
-    for (const bb of bbs) {
-      if (bb[0] < midX - 10 && bb[2] > midX + 10) {
-        fullBbs.push(bb);
-      } else if (bb[2] <= midX + 10) {
-        leftBbs.push(bb);
-      } else {
-        rightBbs.push(bb);
-      }
-    }
 
     const toFrame = (group: number[][]) => {
       const minX = Math.min(...group.map((b) => b[0]));
@@ -340,13 +353,54 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
       };
     };
 
-    if (fullBbs.length > 0 && (leftBbs.length === 0 || rightBbs.length === 0)) {
-      return [toFrame(bbs)];
+    const midX = baseWidth * 0.5;
+    const splitColumnsIfDisjoint = (group: number[][]) => {
+      if (!group.length) return [];
+      const leftG: number[][] = [];
+      const rightG: number[][] = [];
+      for (const bb of group) {
+        if (bb[0] < midX - 6 && bb[2] > midX + 6) {
+          return [toFrame(group)];
+        }
+        if (bb[2] <= midX + 6) leftG.push(bb);
+        else rightG.push(bb);
+      }
+      if (leftG.length > 0 && rightG.length > 0) {
+        const leftMaxX = Math.max(...leftG.map((b) => b[2]));
+        const rightMinX = Math.min(...rightG.map((b) => b[0]));
+        if (rightMinX - leftMaxX >= 8) {
+          return [toFrame(leftG), toFrame(rightG)];
+        }
+      }
+      return [toFrame(group)];
+    };
+
+    const fullBbs = bbs.filter((bb) => bb[0] < midX - 10 && bb[2] > midX + 10);
+    if (fullBbs.length === 0) {
+      return splitColumnsIfDisjoint(bbs);
     }
-    const frames = [];
-    if (fullBbs.length > 0) frames.push(toFrame(fullBbs));
-    if (leftBbs.length > 0) frames.push(toFrame(leftBbs));
-    if (rightBbs.length > 0) frames.push(toFrame(rightBbs));
+
+    // Partition into strictly non-overlapping vertical bands around full-width blocks
+    const fullMinY = Math.min(...fullBbs.map((b) => b[1]));
+    const fullMaxY = Math.max(...fullBbs.map((b) => b[3]));
+    const aboveBbs: number[][] = [];
+    const midBbs: number[][] = [];
+    const belowBbs: number[][] = [];
+    for (const bb of bbs) {
+      if (bb[3] <= fullMinY - 4) {
+        aboveBbs.push(bb);
+      } else if (bb[1] >= fullMaxY + 4) {
+        belowBbs.push(bb);
+      } else {
+        midBbs.push(bb);
+      }
+    }
+
+    const frames = [
+      ...splitColumnsIfDisjoint(aboveBbs),
+      ...(midBbs.length > 0 ? [toFrame(midBbs)] : []),
+      ...splitColumnsIfDisjoint(belowBbs),
+    ];
     return frames;
   }, [chapterScopeIds, pageParagraphs, pageNumber, baseWidth, scale]);
 
@@ -464,6 +518,20 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
                 }}
               />
             ))
+          ) : activeHighlight?.kind === "evidence" && evidenceQuoteRects.length > 0 ? (
+            evidenceQuoteRects.map((r, i) => (
+              <div
+                key={`evhl-${i}`}
+                data-testid={i === 0 ? "pb-evidence-quote-highlight" : undefined}
+                className="pb-bbox-highlight"
+                style={{
+                  left: `${r.left}px`,
+                  top: `${r.top}px`,
+                  width: `${Math.max(4, r.width)}px`,
+                  height: `${Math.max(4, r.height)}px`,
+                }}
+              />
+            ))
           ) : (
             pageHighlightBboxes.map((bb, i) => (
               <div
@@ -490,7 +558,9 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
                 width: `${Math.max(8, (pageHighlightBboxes[0][2] - pageHighlightBboxes[0][0]) * scale)}px`,
                 height: `${Math.max(8, (pageHighlightBboxes[0][3] - pageHighlightBboxes[0][1]) * scale)}px`,
                 background:
-                  activeHighlight.kind === "search" || activeHighlight.kind === "toc"
+                  activeHighlight.kind === "search" ||
+                  activeHighlight.kind === "toc" ||
+                  (activeHighlight.kind === "evidence" && evidenceQuoteRects.length > 0)
                     ? "transparent"
                     : "rgba(234, 179, 8, 0.22)",
                 pointerEvents: "none",

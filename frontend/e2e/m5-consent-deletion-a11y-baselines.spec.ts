@@ -172,7 +172,7 @@ test("T-44, T-45, T-46, T-47, T-74, T-75: offline zero external requests, keyboa
 
   const ansCard = page.getByTestId("pb-answer-list").locator("article").first();
   await expect(ansCard).toContainText("Keyboard only question", { timeout: 10000 });
-  await ansCard.getByRole("button", { name: "在原文中查看" }).first().focus();
+  await ansCard.getByRole("button", { name: "定位" }).first().focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("pb-active-highlight")).toBeAttached();
 

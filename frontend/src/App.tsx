@@ -963,13 +963,15 @@ export function App(): React.ReactElement {
       setInlineNavError(null);
       recordReturnPositionIfEmpty(triggerEl);
       const bboxes = ev.bboxes ?? [];
+      const pageH = readerRef.current.getPageHeight() || 842;
       const minY = bboxes.length ? Math.min(...bboxes.map((b) => b[1])) : 0;
-      const ratio = Math.max(0, Math.min(0.88, (minY - 120) / 842));
+      const ratio = Math.max(0, Math.min(0.88, (minY - 120) / pageH));
       setActiveHighlight({
         page: ev.page,
         paragraphId: ev.paragraph_id,
         bboxes,
         quote: ev.quote,
+        kind: "evidence",
       });
       setPageInput(String(ev.page));
       readerRef.current.jumpToPosition(ev.page, ratio);

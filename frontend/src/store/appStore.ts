@@ -27,7 +27,7 @@ export interface ActiveHighlight {
   chapterId?: string;
   bboxes: number[][];
   quote?: string;
-  kind?: "default" | "search" | "toc";
+  kind?: "default" | "search" | "toc" | "evidence";
   matchTerms?: string[];
 }
 

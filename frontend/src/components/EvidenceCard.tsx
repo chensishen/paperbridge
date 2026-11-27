@@ -72,7 +72,7 @@ export function EvidenceCard({
             cursor: paperFileMissing ? "not-allowed" : "pointer",
           }}
         >
-          在原文中查看
+          定位
         </button>
       </div>
 
