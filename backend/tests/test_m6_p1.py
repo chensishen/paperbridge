@@ -597,3 +597,50 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
 def cur_page_count(client: TestClient, paper_id: str) -> int:
     papers = client.get("/api/papers").json()["papers"]
     return int(next(p["page_count"] for p in papers if p["id"] == paper_id))
+
+
+def test_translatable_filters_and_output_sanitizer() -> None:
+    """Verify formulas, URLs, emails, author blocks, chart labels are skipped and LLM meta-notes stripped."""
+    from app.qa.translatable import clean_translation_output, should_skip_translation
+
+    # Must skip non-translatable blocks
+    assert should_skip_translation("Illia Polosukhin∗‡ illia.polosukhin@gmail.com", kind="body", page=1)
+    assert should_skip_translation("Ashish Vaswani*", kind="body", page=1)
+    assert should_skip_translation("Google Brain", kind="body", page=1)
+    assert should_skip_translation("https://github.com/tensorflow/tensor2tensor", kind="body", page=3)
+    assert should_skip_translation("h(x) = ((u + v) ^ 2 - (w + z) ^ 2) >= 0", kind="body", page=6, has_formula=True)
+    assert should_skip_translation("Attention(Q, K, V) = softmax(QK^T / sqrt(d_k))V", kind="formula", page=4, has_formula=True)
+    assert should_skip_translation("Add & Norm", kind="body", page=3)
+    assert should_skip_translation("28.4  41.8  3.5  10^20", kind="body", page=8)
+
+    # Must keep real headings and academic prose paragraphs
+    assert not should_skip_translation("Abstract", kind="heading", page=1)
+    assert not should_skip_translation("3 Model Architecture", kind="heading", page=2)
+    assert not should_skip_translation(
+        "The dominant sequence transduction models are based on complex recurrent or convolutional neural networks.",
+        kind="body",
+        page=1,
+    )
+
+    # Output sanitizer strips parenthetical LLM meta-notes and rejects pure refusal/complaint outputs
+    assert (
+        clean_translation_output(
+            "3 Model Architecture",
+            "3 模型架构（注：此处仅提供了标题，未包含需要翻译的正文）",
+        )
+        == "3 模型架构"
+    )
+    assert (
+        clean_translation_output(
+            "Illia Polosukhin∗‡ illia.polosukhin@gmail.com",
+            "Illia Polosukhin∗‡ illia.polosukhin@gmail.com\n\n（说明：此处仅提供了作者姓名与邮箱，没有可供翻译的正文段落；人名与邮箱按惯例保留原文。）",
+        )
+        is None
+    )
+    assert (
+        clean_translation_output(
+            "Google Brain",
+            "您提供的待翻译内容似乎缺失——消息中只包含一行作者信息",
+        )
+        is None
+    )

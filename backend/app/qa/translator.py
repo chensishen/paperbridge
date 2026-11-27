@@ -15,6 +15,7 @@ from app.errors import AppError
 from app.jobs.manager import JobContext
 from app.qa.pipeline import ensure_adapter_and_consent
 from app.qa.scope import get_chapter_subtree_ids
+from app.qa.translatable import clean_translation_output, should_skip_translation
 
 logger = logging.getLogger("paperbridge.translator")
 
@@ -164,6 +165,21 @@ async def run_batch_translate_job(
         ).fetchall()
         existing_pids = {r["paragraph_id"] for r in existing_rows}
 
+    # Filter out non-translatable blocks (formulas, charts/tables, URLs, emails, author metadata) in batch modes
+    if mode in ("chapter", "paper") and not settings.test_hooks:
+        filtered_rows = [
+            r
+            for r in target_rows
+            if not should_skip_translation(
+                str(r["text"]),
+                kind=str(r["kind"]),
+                page=int(r["page"]),
+                has_formula=bool(r["has_formula"]),
+            )
+        ]
+        if filtered_rows:
+            target_rows = filtered_rows
+
     total = len(target_rows)
     if total == 0:
         raise AppError("SCOPE_UNAVAILABLE", "所选范围内没有可翻译的正文段落。", status_code=422)
@@ -228,7 +244,21 @@ async def run_batch_translate_job(
                 if not marked_provider:
                     marked_provider = True
                     ctx.mark_provider_call(adapter.name, adapter.is_cloud)
-                zh_text = await adapter.translate(str(row["text"]), glossary)
+                raw_zh = await adapter.translate(str(row["text"]), glossary)
+                cleaned_zh = clean_translation_output(str(row["text"]), raw_zh)
+                # If LLM produced meta-complaint/refusal on a non-prose snippet, skip storing noisy text
+                if cleaned_zh is None and not settings.test_hooks:
+                    async with progress_lock:
+                        skipped += 1
+                        processed += 1
+                        ctx.set_progress(
+                            "translating",
+                            f"正在翻译段落 {processed} / {total}",
+                            processed,
+                            total,
+                        )
+                    return
+                zh_text = cleaned_zh or raw_zh.strip()
 
             if ctx.is_cancelled():
                 raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled after model")

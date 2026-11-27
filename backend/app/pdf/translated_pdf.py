@@ -12,6 +12,104 @@ from typing import Any
 
 import pymupdf as fitz
 
+from app.qa.translatable import clean_translation_output, should_skip_translation
+
+
+def _detect_protected_figure_rects(page: fitz.Page) -> list[fitz.Rect]:
+    """Identify image/diagram/table bounding regions whose inner text labels must stay untouched."""
+    protected: list[fitz.Rect] = []
+    pg_rect = page.rect
+    pg_area = max(1.0, pg_rect.width * pg_rect.height)
+
+    # 1) Embedded raster images (plots, photos, diagrams)
+    try:
+        for info in page.get_image_info():
+            bb = info.get("bbox")
+            if bb and len(bb) >= 4:
+                r = fitz.Rect(bb[0], bb[1], bb[2], bb[3])
+                if r.width * r.height >= 1200.0 and r.width * r.height < pg_area * 0.85:
+                    protected.append(r)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2) Vector diagrams / colored flowchart boxes (e.g. Transformer architecture figure, bar charts)
+    try:
+        box_rects: list[fitz.Rect] = []
+        h_rules: list[fitz.Rect] = []
+        for d in page.get_drawings():
+            r = d.get("rect")
+            if not r:
+                continue
+            w, h = float(r.width), float(r.height)
+            if w > pg_rect.width * 0.92 and h > pg_rect.height * 0.85:
+                continue  # skip full-page background frame
+            if w >= 120.0 and h <= 2.5:
+                h_rules.append(fitz.Rect(r))
+            elif w >= 16.0 and h >= 10.0 and (d.get("fill") is not None or d.get("color") is not None):
+                # Non-white filled shape or diagram box
+                fill = d.get("fill")
+                if fill is not None and len(fill) >= 3 and all(c > 0.96 for c in fill[:3]):
+                    continue
+                box_rects.append(fitz.Rect(r))
+
+        # Cluster dense vector diagram boxes into figure envelopes (skip isolated decorative bars)
+        if len(box_rects) >= 4:
+            # Simple union of nearby boxes (within 24pt)
+            clusters: list[tuple[fitz.Rect, int]] = []
+            for br in box_rects:
+                merged_idx = -1
+                for idx, (cr, cnt) in enumerate(clusters):
+                    expanded = fitz.Rect(cr.x0 - 24, cr.y0 - 24, cr.x1 + 24, cr.y1 + 24)
+                    if expanded.intersects(br):
+                        clusters[idx] = (cr | br, cnt + 1)
+                        merged_idx = idx
+                        break
+                if merged_idx == -1:
+                    clusters.append((br, 1))
+            for cr, cnt in clusters:
+                if cnt >= 4 and cr.width >= 80.0 and cr.height >= 60.0 and (cr.width * cr.height) < pg_area * 0.72:
+                    protected.append(cr)
+
+        # Detect academic booktabs tables bounded by >= 3 aligned horizontal rules (top/mid/bottom)
+        if len(h_rules) >= 3:
+            h_rules.sort(key=lambda r: r.y0)
+            i = 0
+            while i < len(h_rules):
+                group = [h_rules[i]]
+                j = i + 1
+                while j < len(h_rules):
+                    prev_r = group[-1]
+                    cur_r = h_rules[j]
+                    # Rules in same table have overlapping X spans and vertical gap <= 220pt
+                    x_overlap = min(prev_r.x1, cur_r.x1) - max(prev_r.x0, cur_r.x0)
+                    min_w = max(1.0, min(prev_r.width, cur_r.width))
+                    if x_overlap / min_w >= 0.65 and (cur_r.y0 - prev_r.y1) <= 220.0:
+                        group.append(cur_r)
+                        j += 1
+                    else:
+                        break
+                if len(group) >= 3:
+                    tx0 = min(r.x0 for r in group)
+                    ty0 = min(r.y0 for r in group)
+                    tx1 = max(r.x1 for r in group)
+                    ty1 = max(r.y1 for r in group)
+                    if (ty1 - ty0) >= 35.0 and (ty1 - ty0) < pg_rect.height * 0.65:
+                        protected.append(fitz.Rect(tx0 - 2.0, ty0, tx1 + 2.0, ty1))
+                i = max(i + 1, j)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return protected
+
+
+def _overlaps_protected(rect: fitz.Rect, protected: list[fitz.Rect]) -> bool:
+    area = max(1.0, rect.width * rect.height)
+    for pr in protected:
+        inter = rect & pr
+        if not inter.is_empty and (inter.width * inter.height) / area >= 0.45:
+            return True
+    return False
+
 
 def _clean_zh_for_pdf(text: str) -> str:
     """Collapse stray mid-sentence newlines from MT/PDF extraction so Chinese wraps smoothly."""
@@ -179,16 +277,32 @@ def render_translated_pdf(
     doc = fitz.open(str(original_pdf_path))
     try:
         page_count = doc.page_count
-        per_page_ops: dict[int, list[tuple[fitz.Rect, str, str, list[list[float]]]]] = {}
+        per_page_ops: dict[int, list[tuple[fitz.Rect, str, str, list[list[float]], bool]]] = {}
 
         for item in translated_paragraphs:
-            zh_text = str(item.get("translation_text") or "").strip()
-            if not zh_text:
+            raw_zh = str(item.get("translation_text") or "").strip()
+            if not raw_zh:
                 continue
             kind = str(item.get("kind") or "body")
             if kind == "reference":
                 continue
             default_page = int(item.get("page") or 1)
+            source_text = str(item.get("source_text") or "")
+            has_formula = bool(item.get("has_formula", False))
+            user_edited = bool(item.get("user_edited", False))
+
+            if not user_edited:
+                if source_text and should_skip_translation(
+                    source_text, kind=kind, page=default_page, has_formula=has_formula
+                ):
+                    continue
+                cleaned_zh = clean_translation_output(source_text, raw_zh)
+                if not cleaned_zh:
+                    continue
+                zh_text = cleaned_zh
+            else:
+                zh_text = raw_zh
+
             raw_bboxes = item.get("bboxes") or []
             if not raw_bboxes:
                 continue
@@ -229,7 +343,7 @@ def render_translated_pdf(
             for (pg, rect, seg_lines), part_txt in zip(segments, zh_parts):
                 if not part_txt:
                     continue
-                per_page_ops.setdefault(pg, []).append((rect, kind, part_txt, seg_lines))
+                per_page_ops.setdefault(pg, []).append((rect, kind, part_txt, seg_lines, user_edited))
 
         if not per_page_ops:
             return original_pdf_path.read_bytes()
@@ -238,10 +352,14 @@ def render_translated_pdf(
         for pg_num, ops in per_page_ops.items():
             page = doc[pg_num - 1]
             pg_rect = page.rect
+            protected_rects = _detect_protected_figure_rects(page)
             shape = page.new_shape()
             text_writers: list[fitz.TextWriter] = []
 
-            for rect, kind, part_txt, seg_lines in ops:
+            for rect, kind, part_txt, seg_lines, is_user_edited in ops:
+                # Never overwrite text inside embedded figures, vector diagrams, or tables (unless manually edited)
+                if not is_user_edited and protected_rects and _overlaps_protected(rect, protected_rects):
+                    continue
                 # 1) White-out exact original English text boxes (preserves surrounding diagrams/rules)
                 for lb in seg_lines:
                     cover = fitz.Rect(
@@ -296,7 +414,7 @@ def render_translated_pdf(
                     # Only expand right if no other translated box occupies the same horizontal band to the right
                     same_row_right = [
                         other_r.x0 - 4.0
-                        for other_r, _, _, _ in ops
+                        for other_r, _, _, _, _ in ops
                         if other_r is not rect
                         and other_r.x0 >= draw_rect.x1 - 2.0
                         and other_r.y0 < draw_rect.y1 + 4.0

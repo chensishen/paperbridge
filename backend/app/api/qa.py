@@ -556,11 +556,11 @@ async def get_translated_pdf(
             raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
 
         para_rows = conn.execute(
-            "SELECT id, page, kind, bboxes FROM paragraphs WHERE paper_id = ? AND kind != 'reference' ORDER BY ord ASC",
+            "SELECT id, page, kind, has_formula, text, bboxes FROM paragraphs WHERE paper_id = ? AND kind != 'reference' ORDER BY ord ASC",
             (paper_id,),
         ).fetchall()
         tr_rows = conn.execute(
-            "SELECT paragraph_id, provider, text FROM translations WHERE paper_id = ? AND target = 'zh' ORDER BY rowid DESC",
+            "SELECT paragraph_id, provider, model, text FROM translations WHERE paper_id = ? AND target = 'zh' ORDER BY rowid DESC",
             (paper_id,),
         ).fetchall()
 
@@ -588,8 +588,11 @@ async def get_translated_pdf(
             {
                 "page": int(p["page"]),
                 "kind": str(p["kind"]),
+                "has_formula": bool(p["has_formula"]),
+                "source_text": str(p["text"] or ""),
                 "bboxes": json.loads(p["bboxes"]),
                 "translation_text": str(tr["text"]),
+                "user_edited": str(tr["model"] or "") == "user_edited",
             }
         )
 

@@ -319,9 +319,11 @@ class MultiFormatCloudAdapter:
                 f"{lines}\n"
             )
         sys_prompt = (
-            "Translate the following academic English paragraph accurately into Simplified Chinese (简体中文). "
-            "Preserve mathematical symbols, variable names, and citation numbers. "
-            "Output ONLY the Chinese translation text without explanations or markdown fences."
+            "Translate the following academic English paragraph (or section heading / caption) directly into Simplified Chinese (简体中文). "
+            "Preserve mathematical symbols, variable names, URLs, emails, proper nouns, and citation numbers. "
+            "Output ONLY the concise Chinese translation text. "
+            "NEVER add commentary, explanations, apologies, markdown fences, or parenthetical notes such as （说明：...） or （注：...）, even for short headings or phrases. "
+            "If the text needs no translation, return it verbatim without any note."
             f"{glossary_block}"
         )
         out = await self._send_prompt(sys_prompt, text)

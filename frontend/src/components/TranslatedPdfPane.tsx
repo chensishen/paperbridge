@@ -39,6 +39,7 @@ GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 const PAGE_GAP = 16;
 const DEFAULT_PAGE_W = 595;
 const DEFAULT_PAGE_H = 842;
+const EMPTY_PARAGRAPHS: ParagraphItem[] = [];
 
 function getBboxPage(bb: number[], defaultPage: number): number {
   return bb.length >= 5 && Number.isFinite(bb[4]) ? Math.round(bb[4]) : defaultPage;
@@ -166,6 +167,7 @@ const TranslatedPageSlot = React.memo(function TranslatedPageSlot({
         boxShadow: "0 1px 4px rgba(15, 23, 42, 0.14)",
         overflow: "hidden",
         flexShrink: 0,
+        contain: "layout paint",
       }}
     >
       {isNearViewport ? (
@@ -257,7 +259,10 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
   ): React.ReactElement {
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
-    const externalSyncRef = useRef<boolean>(false);
+    const externalSyncUntilRef = useRef<number>(0);
+    const lastExternalTopRef = useRef<number>(-1);
+    const syncRafRef = useRef<number | null>(null);
+    const pendingExternalTopRef = useRef<number | null>(null);
 
     const [pdfVersion, setPdfVersion] = useState<number>(1);
     const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -323,14 +328,24 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       };
     }, [menuOpen, onCloseMenu]);
 
+    useEffect(() => {
+      return () => {
+        if (syncRafRef.current !== null) window.cancelAnimationFrame(syncRafRef.current);
+      };
+    }, []);
+
     const syncScrollTop = useCallback((nextTop: number) => {
-      const el = scrollRef.current;
-      if (!el) return;
-      if (Math.abs(el.scrollTop - nextTop) < 1) return;
-      externalSyncRef.current = true;
-      el.scrollTop = nextTop;
-      window.requestAnimationFrame(() => {
-        externalSyncRef.current = false;
+      pendingExternalTopRef.current = nextTop;
+      if (syncRafRef.current !== null) return;
+      syncRafRef.current = window.requestAnimationFrame(() => {
+        syncRafRef.current = null;
+        const target = pendingExternalTopRef.current;
+        const el = scrollRef.current;
+        if (target === null || !el) return;
+        if (Math.abs(el.scrollTop - target) < 1) return;
+        externalSyncUntilRef.current = performance.now() + 90;
+        lastExternalTopRef.current = target;
+        el.scrollTop = target;
       });
     }, []);
 
@@ -1180,7 +1195,15 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
           data-testid="pb-translated-pdf-scroll"
           onScroll={() => {
             const el = scrollRef.current;
-            if (!el || externalSyncRef.current) return;
+            if (!el) return;
+            const nowMs = performance.now();
+            if (
+              nowMs < externalSyncUntilRef.current ||
+              (lastExternalTopRef.current >= 0 && Math.abs(el.scrollTop - lastExternalTopRef.current) <= 2)
+            ) {
+              return;
+            }
+            lastExternalTopRef.current = -1;
             onSyncScrollTop(el.scrollTop);
           }}
           style={{
@@ -1190,6 +1213,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
             padding: "16px 12px 48px",
             background: "var(--pb-bg)",
             position: "relative",
+            willChange: "scroll-position",
           }}
         >
           {paper.file_missing ? (
@@ -1203,7 +1227,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
           ) : (
             Array.from({ length: paper.page_count }, (_, idx) => {
               const pageNum = idx + 1;
-              const isNear = Math.abs(pageNum - currentPage) <= 1;
+              const isNear = Math.abs(pageNum - currentPage) <= 2;
               return (
                 <TranslatedPageSlot
                   key={`tr-pg-${pageNum}`}
@@ -1213,7 +1237,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   baseWidth={pageDims.width}
                   baseHeight={pageDims.height}
                   isNearViewport={isNear}
-                  pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
+                  pageParagraphs={paragraphsByPage.get(pageNum) ?? EMPTY_PARAGRAPHS}
                   translationMap={translationMap}
                   editingParaId={editingPara?.id ?? null}
                   onClickParagraph={handleOpenEditPara}

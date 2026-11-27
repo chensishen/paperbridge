@@ -36,6 +36,9 @@ GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 const PAGE_GAP = 16;
 const DEFAULT_PAGE_W = 595;
 const DEFAULT_PAGE_H = 842;
+const EMPTY_PARAGRAPHS: ParagraphItem[] = [];
+const EMPTY_NOTES: NoteItem[] = [];
+const EMPTY_BBOXES: number[][] = [];
 
 /** Return the page number a bbox belongs to (5th element for cross-page continuations, else defaultPage). */
 function getBboxPage(bb: number[], defaultPage: number): number {
@@ -424,6 +427,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         boxShadow: "0 1px 4px rgba(15, 23, 42, 0.14)",
         overflow: "hidden",
         flexShrink: 0,
+        contain: "layout paint",
       }}
     >
       {renderFailed ? (
@@ -1096,16 +1100,41 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     ]
   );
 
-  const externalScrollSyncRef = useRef<boolean>(false);
+  const externalSyncUntilRef = useRef<number>(0);
+  const lastExternalTopRef = useRef<number>(-1);
+  const syncRafRef = useRef<number | null>(null);
+  const pendingExternalTopRef = useRef<number | null>(null);
+  const lastPublishedPageRef = useRef<number>(currentPage);
+  const lastRatioCommitMsRef = useRef<number>(0);
+  const trailingViewportTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    lastPublishedPageRef.current = currentPage;
+  }, [currentPage]);
+
+  useEffect(() => {
+    return () => {
+      if (syncRafRef.current !== null) window.cancelAnimationFrame(syncRafRef.current);
+      if (trailingViewportTimerRef.current !== null) window.clearTimeout(trailingViewportTimerRef.current);
+    };
+  }, []);
+
+  const handleRetryRender = useCallback((pNum: number) => {
+    setRecoveredFailPages((prev) => new Set(prev).add(pNum));
+  }, []);
 
   const syncScrollTop = useCallback((nextScrollTop: number) => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    if (Math.abs(el.scrollTop - nextScrollTop) < 1) return;
-    externalScrollSyncRef.current = true;
-    el.scrollTop = nextScrollTop;
-    window.requestAnimationFrame(() => {
-      externalScrollSyncRef.current = false;
+    pendingExternalTopRef.current = nextScrollTop;
+    if (syncRafRef.current !== null) return;
+    syncRafRef.current = window.requestAnimationFrame(() => {
+      syncRafRef.current = null;
+      const target = pendingExternalTopRef.current;
+      const el = scrollContainerRef.current;
+      if (target === null || !el) return;
+      if (Math.abs(el.scrollTop - target) < 1) return;
+      externalSyncUntilRef.current = performance.now() + 90;
+      lastExternalTopRef.current = target;
+      el.scrollTop = target;
     });
   }, []);
 
@@ -1126,7 +1155,13 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     const el = scrollContainerRef.current;
     if (!el || pageStridePx <= 0) return;
 
-    if (!externalScrollSyncRef.current && onSyncScrollTop) {
+    const nowMs = performance.now();
+    const isEcho =
+      nowMs < externalSyncUntilRef.current ||
+      (lastExternalTopRef.current >= 0 && Math.abs(el.scrollTop - lastExternalTopRef.current) <= 2);
+
+    if (!isEcho && onSyncScrollTop) {
+      lastExternalTopRef.current = -1;
       onSyncScrollTop(el.scrollTop);
     }
 
@@ -1148,7 +1183,22 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           clearReturnPosition();
         }
       }
-      setViewportPosition(page, ratio);
+      // Update Zustand immediately on page transitions; throttle scrollRatio-only updates to avoid per-pixel re-renders!
+      if (page !== lastPublishedPageRef.current || nowMs - lastRatioCommitMsRef.current >= 160) {
+        lastPublishedPageRef.current = page;
+        lastRatioCommitMsRef.current = nowMs;
+        setViewportPosition(page, ratio);
+      } else {
+        if (trailingViewportTimerRef.current !== null) {
+          window.clearTimeout(trailingViewportTimerRef.current);
+        }
+        trailingViewportTimerRef.current = window.setTimeout(() => {
+          trailingViewportTimerRef.current = null;
+          lastPublishedPageRef.current = page;
+          lastRatioCommitMsRef.current = performance.now();
+          setViewportPosition(page, ratio);
+        }, 160);
+      }
       scheduleReadingSessionSave(page, ratio, effectiveScale);
     }
   }, [
@@ -1757,6 +1807,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         padding: "16px 12px 48px",
         background: "var(--pb-bg)",
         position: "relative",
+        willChange: "scroll-position",
       }}
     >
       {!pdfDoc ? (
@@ -1766,12 +1817,12 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       ) : (
         Array.from({ length: paper.page_count }, (_, idx) => {
           const pageNum = idx + 1;
-          const isNear = Math.abs(pageNum - currentPage) <= 1;
+          const isNear = Math.abs(pageNum - currentPage) <= 2;
           const forceFail =
             forcedFailPage === pageNum && !recoveredFailPages.has(pageNum);
           const pinnedOnPage = pinnedSelection
             ? filterBboxesForPage(pinnedSelection.bboxes, pinnedSelection.anchor.page, pageNum)
-            : [];
+            : EMPTY_BBOXES;
           // If user selected a cross-page paragraph, also show its continuation lines on the adjacent page!
           const crossPageSelBboxes =
             !pinnedOnPage.length &&
@@ -1779,10 +1830,11 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
             selection.anchor
               ? (() => {
                   const sp = paragraphs.find((p) => p.id === selection.anchor?.paragraph_id);
-                  if (!sp || pageNum === selection.page) return [];
-                  return filterBboxesForPage(sp.bboxes, sp.page, pageNum);
+                  if (!sp || pageNum === selection.page) return EMPTY_BBOXES;
+                  const bbs = filterBboxesForPage(sp.bboxes, sp.page, pageNum);
+                  return bbs.length > 0 ? bbs : EMPTY_BBOXES;
                 })()
-              : [];
+              : EMPTY_BBOXES;
           const combinedPinnedOnPage =
             pinnedOnPage.length > 0 ? pinnedOnPage : crossPageSelBboxes;
 
@@ -1796,11 +1848,9 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               baseHeight={pageDims.height}
               isNearViewport={isNear}
               forceFailRender={forceFail}
-              onRetryRender={(pNum) => {
-                setRecoveredFailPages((prev) => new Set(prev).add(pNum));
-              }}
-              pageParagraphs={paragraphsByPage.get(pageNum) ?? []}
-              pageMarks={notesByPage.get(pageNum) ?? []}
+              onRetryRender={handleRetryRender}
+              pageParagraphs={paragraphsByPage.get(pageNum) ?? EMPTY_PARAGRAPHS}
+              pageMarks={notesByPage.get(pageNum) ?? EMPTY_NOTES}
               onClickMark={onClickMark}
               focusedParaId={focusedParaId}
               onFocusPara={setFocusedParaId}
