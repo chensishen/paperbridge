@@ -1312,11 +1312,15 @@ export function App(): React.ReactElement {
                 minHeight: "30px",
                 minWidth: "30px",
                 padding: "4px 8px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-text)",
+                borderRadius: "6px",
+                border: !leftCollapsed
+                  ? "1px solid var(--pb-accent)"
+                  : "1px solid var(--pb-border-light)",
+                background: !leftCollapsed ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+                color: !leftCollapsed ? "var(--pb-accent)" : "var(--pb-text)",
+                fontWeight: !leftCollapsed ? 600 : 500,
                 cursor: "pointer",
+                whiteSpace: "nowrap",
               }}
             >
               ☰ 目录
@@ -1786,15 +1790,18 @@ export function App(): React.ReactElement {
           <button
             type="button"
             data-testid="pb-settings-btn"
+            aria-expanded={showSettingsModal}
             onClick={() => setShowSettingsModal(true)}
             style={{
-              minHeight: "32px",
+              minHeight: "30px",
               padding: "4px 10px",
-              borderRadius: "7px",
-              border: "1px solid var(--pb-border-light)",
-              background: "var(--pb-surface)",
-              color: "var(--pb-text)",
-              fontWeight: 500,
+              borderRadius: "6px",
+              border: showSettingsModal
+                ? "1px solid var(--pb-accent)"
+                : "1px solid var(--pb-border-light)",
+              background: showSettingsModal ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+              color: showSettingsModal ? "var(--pb-accent)" : "var(--pb-text)",
+              fontWeight: showSettingsModal ? 600 : 500,
               cursor: "pointer",
               whiteSpace: "nowrap",
             }}
@@ -1903,14 +1910,18 @@ export function App(): React.ReactElement {
               style={{
                 minHeight: "30px",
                 padding: "4px 10px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-text)",
+                borderRadius: "6px",
+                border: !rightCollapsed
+                  ? "1px solid var(--pb-accent)"
+                  : "1px solid var(--pb-border-light)",
+                background: !rightCollapsed ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+                color: !rightCollapsed ? "var(--pb-accent)" : "var(--pb-text)",
+                fontWeight: !rightCollapsed ? 600 : 500,
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
+                whiteSpace: "nowrap",
               }}
             >
               <span>AI 助手</span>
@@ -2251,7 +2262,7 @@ export function App(): React.ReactElement {
               />
             </div>
 
-            {/* Bottom Ask Input Form (ScopeSelector placed in 1st position inside ask area) */}
+            {/* Bottom Ask Input Form (ScopeSelector placed directly before 入门/学术 controls) */}
             <form
               onSubmit={(e) => void handleSubmitAsk(e)}
               style={{
@@ -2261,26 +2272,6 @@ export function App(): React.ReactElement {
                 flexShrink: 0,
               }}
             >
-              <ScopeSelector
-                selectedScope={selectedScope}
-                scopes={scopes}
-                onChangeScope={(nextScope) => {
-                  setSelectedScope(nextScope);
-                  if (nextScope === "chapter") {
-                    setPinnedSelection(null);
-                    if (breakpoint !== "narrow") {
-                      setLeftTab("toc");
-                    }
-                    const targetChId = selectedTocChapterId ?? activeChapter?.id ?? null;
-                    setTocFramedChapterId(targetChId);
-                  } else {
-                    setTocFramedChapterId(null);
-                    if (nextScope !== "selection") {
-                      setPinnedSelection(null);
-                    }
-                  }
-                }}
-              />
               <label htmlFor="pb-ask-input" style={{ display: "block", fontSize: "0.8rem", marginBottom: "4px" }}>
                 围绕原文提问（Alt+Q）
               </label>
@@ -2321,7 +2312,27 @@ export function App(): React.ReactElement {
                   flexWrap: "wrap",
                 }}
               >
-                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                  <ScopeSelector
+                    selectedScope={selectedScope}
+                    scopes={scopes}
+                    onChangeScope={(nextScope) => {
+                      setSelectedScope(nextScope);
+                      if (nextScope === "chapter") {
+                        setPinnedSelection(null);
+                        if (breakpoint !== "narrow") {
+                          setLeftTab("toc");
+                        }
+                        const targetChId = selectedTocChapterId ?? activeChapter?.id ?? null;
+                        setTocFramedChapterId(targetChId);
+                      } else {
+                        setTocFramedChapterId(null);
+                        if (nextScope !== "selection") {
+                          setPinnedSelection(null);
+                        }
+                      }
+                    }}
+                  />
                   <div
                     role="group"
                     aria-label="解释级别"
@@ -2345,13 +2356,13 @@ export function App(): React.ReactElement {
                           onClick={() => handleChangeExplainLevel(lvl)}
                           style={{
                             minHeight: "26px",
-                            padding: "2px 8px",
+                            padding: "2px 7px",
                             borderRadius: "5px",
                             border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
                             background: active ? "var(--pb-accent)" : "transparent",
                             color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
                             fontWeight: active ? 600 : 400,
-                            fontSize: "0.75rem",
+                            fontSize: "0.74rem",
                             cursor: "pointer",
                           }}
                         >
@@ -2374,7 +2385,7 @@ export function App(): React.ReactElement {
                       border: "1px solid var(--pb-border-light)",
                       background: "var(--pb-surface)",
                       color: "var(--pb-text)",
-                      fontSize: "0.75rem",
+                      fontSize: "0.74rem",
                     }}
                   >
                     <option value="zh">中文</option>
@@ -2387,6 +2398,7 @@ export function App(): React.ReactElement {
                   data-testid="pb-ask-submit-btn"
                   disabled={providerNotReady || allScopesUnavailable || !askDraft.trim()}
                   style={{
+                    marginLeft: "auto",
                     minHeight: "30px",
                     padding: "4px 12px",
                     borderRadius: "6px",

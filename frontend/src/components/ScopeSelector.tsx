@@ -26,24 +26,22 @@ export function ScopeSelector({
     <div
       data-testid="pb-scope-controls"
       style={{
-        padding: "0 0 8px",
-        background: "transparent",
-        display: "flex",
-        flexDirection: "column",
-        gap: "6px",
-        flexShrink: 0,
+        display: "inline-flex",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "4px",
       }}
     >
-      {/* Scope Segmented Control — scope is reflected visually on the PDF (selection highlight / dashed chapter frame / none for full paper) */}
+      {/* Compact Scope Segmented Control — sits directly before 入门/学术 in the ask toolbar */}
       <div
         role="radiogroup"
         aria-label="问答范围选择"
         style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
-          gap: "4px",
-          padding: "3px",
-          borderRadius: "8px",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "2px",
+          padding: "2px",
+          borderRadius: "6px",
           background: "var(--pb-surface-subtle)",
           border: "1px solid var(--pb-border-subtle)",
         }}
@@ -66,9 +64,9 @@ export function ScopeSelector({
                 if (available) onChangeScope(opt.key);
               }}
               style={{
-                minHeight: "30px",
-                padding: "4px 6px",
-                borderRadius: "6px",
+                minHeight: "26px",
+                padding: "2px 6px",
+                borderRadius: "5px",
                 border: checked ? "1px solid var(--pb-accent)" : "1px solid transparent",
                 background: checked ? "var(--pb-surface)" : "transparent",
                 color: !available
@@ -76,8 +74,9 @@ export function ScopeSelector({
                   : checked
                     ? "var(--pb-accent)"
                     : "var(--pb-text)",
-                fontWeight: checked ? 600 : 500,
-                fontSize: "0.8rem",
+                fontWeight: checked ? 600 : 400,
+                fontSize: "0.74rem",
+                whiteSpace: "nowrap",
                 boxShadow: checked ? "var(--pb-shadow-sm)" : "none",
                 cursor: available ? "pointer" : "not-allowed",
                 opacity: available ? 1 : 0.72,
@@ -94,8 +93,9 @@ export function ScopeSelector({
           role="alert"
           data-testid="pb-provider-unconfigured"
           style={{
-            fontSize: "0.8rem",
-            padding: "7px 10px",
+            width: "100%",
+            fontSize: "0.78rem",
+            padding: "6px 8px",
             borderRadius: "6px",
             background: "var(--pb-warn-bg)",
             color: "var(--pb-warn)",
