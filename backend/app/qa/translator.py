@@ -171,18 +171,37 @@ async def run_batch_translate_job(
     processed = 0
     translated_now = 0
     skipped = 0
+    marked_provider = False
     ctx.set_progress("translating", f"正在翻译段落 0 / {total}", 0, total)
 
-    try:
-        for row in target_rows:
-            if ctx.is_cancelled():
-                _record_cancelled_preserved(
-                    db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
-                )
-                raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled")
+    # Use concurrent workers in normal mode (up to 8x faster); keep serial under test_hooks for deterministic cancel timing
+    if settings.test_hooks:
+        concurrency = 1
+    else:
+        concurrency = 8
 
-            pid = row["id"]
-            if not force and pid in existing_pids:
+    sem = asyncio.Semaphore(concurrency)
+    progress_lock = asyncio.Lock()
+
+    use_default_mt = engine == "default" and settings.provider != "mock" and not settings.test_hooks
+    mt_client = None
+    if use_default_mt:
+        import httpx
+
+        mt_client = httpx.AsyncClient(
+            timeout=1.6,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=12),
+        )
+
+    async def _translate_one(row: Any) -> None:
+        nonlocal processed, translated_now, skipped, marked_provider
+        if ctx.is_cancelled():
+            raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled")
+
+        pid = row["id"]
+        if not force and pid in existing_pids:
+            async with progress_lock:
                 skipped += 1
                 processed += 1
                 ctx.set_progress(
@@ -191,26 +210,27 @@ async def run_batch_translate_job(
                     processed,
                     total,
                 )
-                continue
+            return
+
+        async with sem:
+            if ctx.is_cancelled():
+                raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled")
 
             zh_text: str | None = None
-            used_provider = adapter.name
             used_model = adapter.model
-            if engine == "default" and settings.provider != "mock" and not settings.test_hooks:
+            if use_default_mt:
                 from app.qa.default_mt import translate_with_default_system
 
-                zh_text = await translate_with_default_system(str(row["text"]))
+                zh_text = await translate_with_default_system(str(row["text"]), client=mt_client)
                 if zh_text:
-                    used_provider = "default_mt"
                     used_model = "default_mt"
             if not zh_text:
-                ctx.mark_provider_call(adapter.name, adapter.is_cloud)
+                if not marked_provider:
+                    marked_provider = True
+                    ctx.mark_provider_call(adapter.name, adapter.is_cloud)
                 zh_text = await adapter.translate(str(row["text"]), glossary)
 
             if ctx.is_cancelled():
-                _record_cancelled_preserved(
-                    db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
-                )
                 raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled after model")
 
             status, warning_str, term_issues = check_terminology_and_quality(
@@ -226,9 +246,6 @@ async def run_batch_translate_job(
                     "SELECT status FROM jobs WHERE id = ?", (ctx.job_id,)
                 ).fetchone()
                 if not jrow or jrow["status"] != "running":
-                    if jrow and jrow["status"] == "cancelled":
-                        # Will finalize preserved message below
-                        pass
                     raise asyncio.CancelledError(
                         f"Translation job {ctx.job_id} no longer running ({jrow['status'] if jrow else 'gone'})"
                     )
@@ -262,17 +279,37 @@ async def run_batch_translate_job(
                         ts,
                     ),
                 )
-            _ = used_provider
 
-            existing_pids.add(pid)
-            translated_now += 1
-            processed += 1
-            ctx.set_progress("translating", f"正在翻译段落 {processed} / {total}", processed, total)
+            async with progress_lock:
+                existing_pids.add(pid)
+                translated_now += 1
+                processed += 1
+                ctx.set_progress(
+                    "translating", f"正在翻译段落 {processed} / {total}", processed, total
+                )
+
+    try:
+        if concurrency == 1:
+            for row in target_rows:
+                await _translate_one(row)
+        else:
+            tasks = [asyncio.create_task(_translate_one(row)) for row in target_rows]
+            try:
+                await asyncio.gather(*tasks)
+            except BaseException:
+                for t in tasks:
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
     except asyncio.CancelledError:
         _record_cancelled_preserved(
             db, ctx.job_id, translated_now + skipped, translated_now, skipped, total
         )
         raise
+    finally:
+        if mt_client is not None:
+            await mt_client.aclose()
 
     logger.info(
         "event=batch_translate_completed mode=%s total=%d translated=%d skipped=%d",

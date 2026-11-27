@@ -59,11 +59,39 @@ async def _try_mymemory(client: httpx.AsyncClient, cleaned: str) -> str | None:
     return None
 
 
-async def translate_with_default_system(text: str, timeout_s: float = 1.6) -> str | None:
+async def _race_providers(client: httpx.AsyncClient, cleaned: str) -> str | None:
+    """Race MT endpoints and return immediately on the first non-empty translation."""
+    tasks: set[asyncio.Task[str | None]] = {
+        asyncio.create_task(_try_google(client, cleaned)),
+    }
+    if len(cleaned) <= 500:
+        tasks.add(asyncio.create_task(_try_mymemory(client, cleaned)))
+
+    pending = tasks
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                res = t.result()
+                if res:
+                    for p in pending:
+                        p.cancel()
+                    return res
+    finally:
+        for p in pending:
+            p.cancel()
+    return None
+
+
+async def translate_with_default_system(
+    text: str,
+    timeout_s: float = 1.6,
+    client: httpx.AsyncClient | None = None,
+) -> str | None:
     """Attempt fast direct EN->ZH machine translation via lightweight public MT endpoints.
 
-    Runs providers concurrently with a short timeout and caches unreachability briefly
-    so offline/sandboxed machines fall back cleanly without stalling.
+    Races providers and returns on the first successful response; supports sharing a pooled
+    httpx.AsyncClient during batch translation to eliminate per-paragraph TLS handshakes.
     """
     global _mt_unavailable_until
     cleaned = text.strip()
@@ -72,15 +100,14 @@ async def translate_with_default_system(text: str, timeout_s: float = 1.6) -> st
     if time.monotonic() < _mt_unavailable_until:
         return None
 
-    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as client:
-        g_res, m_res = await asyncio.gather(
-            _try_google(client, cleaned),
-            _try_mymemory(client, cleaned),
-        )
-        if g_res:
-            return g_res
-        if m_res:
-            return m_res
+    if client is not None:
+        result = await _race_providers(client, cleaned)
+    else:
+        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as own_client:
+            result = await _race_providers(own_client, cleaned)
+
+    if result:
+        return result
 
     _mt_unavailable_until = time.monotonic() + 60.0
     return None

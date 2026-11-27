@@ -352,21 +352,31 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       };
     }, [paper.id, paper.file_missing, pdfVersion, viewMode, getLeaderScrollTop, syncScrollTop]);
 
-    // Poll active batch translate job and refresh generated Chinese PDF on completion
+    // Poll active batch translate job and refresh generated Chinese PDF progressively & on completion
+    const activeJobId =
+      activeJob && (activeJob.status === "queued" || activeJob.status === "running")
+        ? activeJob.id
+        : null;
     useEffect(() => {
-      if (!activeJob || (activeJob.status !== "queued" && activeJob.status !== "running")) {
+      if (!activeJobId) {
         return;
       }
+      let lastSeenProgress = -1;
+      let lastPdfRefreshProgress = 0;
       const timer = window.setInterval(async () => {
         try {
-          const latest = await getJob(activeJob.id);
+          const latest = await getJob(activeJobId);
           setActiveJob(latest);
-          await refreshTranslationMap();
-          if (
+          const curProg = latest.progress_current ?? 0;
+          const isTerminal =
             latest.status === "succeeded" ||
             latest.status === "cancelled" ||
-            latest.status === "failed"
-          ) {
+            latest.status === "failed";
+          if (curProg !== lastSeenProgress || isTerminal) {
+            lastSeenProgress = curProg;
+            await refreshTranslationMap();
+          }
+          if (isTerminal) {
             setPdfVersion((v) => v + 1);
             if (latest.status === "succeeded") {
               onAnnounce("译文 PDF 已更新");
@@ -375,13 +385,16 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
             } else {
               onAnnounce(latest.error?.message || "翻译失败");
             }
+          } else if (curProg - lastPdfRefreshProgress >= 8) {
+            lastPdfRefreshProgress = curProg;
+            setPdfVersion((v) => v + 1);
           }
         } catch {
           // retry next tick
         }
-      }, 350);
+      }, 450);
       return () => window.clearInterval(timer);
-    }, [activeJob, refreshTranslationMap, onAnnounce]);
+    }, [activeJobId, refreshTranslationMap, onAnnounce]);
 
     const paragraphsByPage = useMemo(() => {
       const map = new Map<number, ParagraphItem[]>();
