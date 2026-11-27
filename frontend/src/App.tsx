@@ -108,6 +108,8 @@ export function App(): React.ReactElement {
   const [explainLevel, setExplainLevel] = useState<ExplainLevel>(initPrefs.level);
   const [answerLanguage, setAnswerLanguage] = useState<AnswerLanguage>(initPrefs.language);
   const [selectedScope, setSelectedScope] = useState<ScopeType>("chapter");
+  const [selectedTocChapterId, setSelectedTocChapterId] = useState<string | null>(null);
+  const [tocFramedChapterId, setTocFramedChapterId] = useState<string | null>(null);
 
   const [currentPaper, setCurrentPaper] = useState<PaperSummary | null>(null);
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
@@ -270,6 +272,8 @@ export function App(): React.ReactElement {
           setNotes([]);
           setAnswers([]);
           setTrackedJobs([]);
+          setSelectedTocChapterId(null);
+          setTocFramedChapterId(null);
           setInitialSession(null);
           return;
         }
@@ -297,6 +301,8 @@ export function App(): React.ReactElement {
             resetForNewPaper();
             setTrackedJobs([]);
             setActiveAnchorForAsk(null);
+            setSelectedTocChapterId(null);
+            setTocFramedChapterId(null);
           }
         }
         const [paras, noteItems, answerItems] = await Promise.all([
@@ -438,12 +444,21 @@ export function App(): React.ReactElement {
     return covering.length > 0 ? covering[covering.length - 1] : chapters[0];
   }, [chapters, paragraphs, currentPage, scrollRatio, activeHighlight, effectiveAnchor]);
 
-  // Compute active chapter + descendant subtree IDs for dashed-frame visualization when Q&A scope is "chapter"
-  const chapterScopeIds = useMemo(() => {
-    if (rightCollapsed || rightTab !== "qa" || selectedScope !== "chapter" || !activeChapter) {
-      return null;
+  // Active chapter selected via TOC for Q&A (falls back to current reading chapter if none explicitly clicked yet)
+  const qaChapter = useMemo(() => {
+    if (selectedTocChapterId) {
+      const explicit = chapters.find((c) => c.id === selectedTocChapterId);
+      if (explicit) return explicit;
     }
-    const ids = new Set<string>([activeChapter.id]);
+    return activeChapter;
+  }, [selectedTocChapterId, chapters, activeChapter]);
+
+  // Dashed chapter scope frame appears after user selects a chapter in TOC (or explicitly clicks "当前章节")
+  const chapterScopeIds = useMemo(() => {
+    if (!tocFramedChapterId) return null;
+    const target = chapters.find((c) => c.id === tocFramedChapterId);
+    if (!target) return null;
+    const ids = new Set<string>([target.id]);
     let changed = true;
     while (changed) {
       changed = false;
@@ -455,7 +470,14 @@ export function App(): React.ReactElement {
       }
     }
     return ids;
-  }, [rightCollapsed, rightTab, selectedScope, activeChapter, chapters]);
+  }, [tocFramedChapterId, chapters]);
+
+  // Clear dashed chapter frame automatically when user actively selects text on the PDF
+  useEffect(() => {
+    if (selection) {
+      setTocFramedChapterId(null);
+    }
+  }, [selection]);
 
   // Refresh GET /api/papers/{id}/scopes debounced <= 150ms (spec <= 200ms, §9.7, T-58)
   useEffect(() => {
@@ -474,7 +496,7 @@ export function App(): React.ReactElement {
     const timer = window.setTimeout(async () => {
       try {
         const res = await getScopesApi(currentPaper.id, {
-          chapterId: activeChapter?.id ?? null,
+          chapterId: qaChapter?.id ?? null,
           selection: selState,
           paragraphIds: pids,
         });
@@ -496,7 +518,7 @@ export function App(): React.ReactElement {
     }, 120);
 
     return () => window.clearTimeout(timer);
-  }, [currentPaper, activeChapter?.id, effectiveAnchor, selection]);
+  }, [currentPaper, qaChapter?.id, effectiveAnchor, selection]);
 
   // Poll non-terminal jobs every 1s (faster 250ms first polls for snappy Mock UX, §7.2, T-67)
   const activeJobIdsKey = trackedJobs
@@ -652,7 +674,7 @@ export function App(): React.ReactElement {
     const paraCount = scopeInfo?.paragraph_count ?? 1;
     const charCount = scopeInfo?.char_count ?? q.length;
     const anchorSnapshot = selectedScope === "selection" ? effectiveAnchor : null;
-    const chapterIdSnapshot = selectedScope === "chapter" ? activeChapter?.id ?? null : null;
+    const chapterIdSnapshot = selectedScope === "chapter" ? qaChapter?.id ?? null : null;
 
     const dispatchAsk = async () => {
       try {
@@ -865,6 +887,11 @@ export function App(): React.ReactElement {
         chParasOnStart[0] ??
         paragraphs.find((p) => p.chapter_id === ch.id);
 
+      // Selecting a chapter in TOC binds it as the active chapter scope and shows the dashed scope frame on PDF
+      setSelectedTocChapterId(ch.id);
+      setTocFramedChapterId(ch.id);
+      setPinnedSelection(null);
+
       let ratio = 0;
       const pageH = readerRef.current.getPageHeight() || 842;
       if (targetPara && targetPara.bboxes.length > 0) {
@@ -878,7 +905,7 @@ export function App(): React.ReactElement {
           page: ch.page_start,
           paragraphId: targetPara.id,
           chapterId: ch.id,
-          bboxes: bbs,
+          bboxes: [],
           quote: targetPara.text,
           kind: "toc",
         });
@@ -903,6 +930,7 @@ export function App(): React.ReactElement {
     runWithDraftGuard(() => {
       if (!currentPaper || !readerRef.current) return;
       setInlineNavError(null);
+      setTocFramedChapterId(null);
       recordReturnPositionIfEmpty(triggerEl);
       const minY = hit.bboxes.length ? Math.min(...hit.bboxes.map((b) => b[1])) : 0;
       const ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
@@ -940,6 +968,7 @@ export function App(): React.ReactElement {
       return;
     }
     setInlineNavError(null);
+    setTocFramedChapterId(null);
     recordReturnPositionIfEmpty(triggerEl);
     const bboxes = note.relocated_bboxes ?? [];
     const minY = bboxes.length ? Math.min(...bboxes.map((b) => b[1])) : 0;
@@ -961,6 +990,7 @@ export function App(): React.ReactElement {
     runWithDraftGuard(() => {
       if (!currentPaper || !readerRef.current) return;
       setInlineNavError(null);
+      setTocFramedChapterId(null);
       recordReturnPositionIfEmpty(triggerEl);
       const bboxes = ev.bboxes ?? [];
       const pageH = readerRef.current.getPageHeight() || 842;
@@ -2074,8 +2104,18 @@ export function App(): React.ReactElement {
                 scopes={scopes}
                 onChangeScope={(nextScope) => {
                   setSelectedScope(nextScope);
-                  if (nextScope !== "selection") {
+                  if (nextScope === "chapter") {
                     setPinnedSelection(null);
+                    if (breakpoint !== "narrow") {
+                      setLeftTab("toc");
+                    }
+                    const targetChId = selectedTocChapterId ?? activeChapter?.id ?? null;
+                    setTocFramedChapterId(targetChId);
+                  } else {
+                    setTocFramedChapterId(null);
+                    if (nextScope !== "selection") {
+                      setPinnedSelection(null);
+                    }
                   }
                 }}
               />
