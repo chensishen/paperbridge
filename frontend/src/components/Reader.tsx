@@ -21,6 +21,7 @@ import {
 } from "../api/client";
 import { useAppStore } from "../store/appStore";
 import {
+  canonicalAlnum,
   computeSelectionUnits,
   findQuoteRectsInTextLayer,
   PageRelativeRect,
@@ -1201,43 +1202,78 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
 
       const sel = window.getSelection();
       const browserWord = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+      const spanText = tgt.tagName === "SPAN" ? (tgt.textContent || "").trim() : "";
 
-      // Locate paragraph at double-click pointer coordinates
+      // Locate paragraph at double-click pointer coordinates, preferring a paragraph whose text matches the clicked span!
       const px = (e.clientX - pageRect.left) / effectiveScale;
       const py = (e.clientY - pageRect.top) / effectiveScale;
-      let matchedPara: ParagraphItem | undefined;
-      let bestDist = Infinity;
+      const scoredParas: Array<{ para: ParagraphItem; dist: number }> = [];
       for (const p of pageParas) {
+        let minD = Infinity;
         for (const bb of filterBboxesForPage(p.bboxes, p.page, pageNum)) {
           const dx = px < bb[0] ? bb[0] - px : px > bb[2] ? px - bb[2] : 0;
           const dy = py < bb[1] ? bb[1] - py : py > bb[3] ? py - bb[3] : 0;
           const d = Math.hypot(dx, dy);
-          if (d < bestDist) {
-            bestDist = d;
-            matchedPara = p;
-          }
+          if (d < minD) minD = d;
+        }
+        if (minD <= 40) {
+          scoredParas.push({ para: p, dist: minD });
         }
       }
-      if (bestDist > 36) matchedPara = undefined;
+      scoredParas.sort((a, b) => a.dist - b.dist);
 
-      const seedText =
-        browserWord ||
-        (tgt.tagName === "SPAN" ? (tgt.textContent || "").trim() : "") ||
-        matchedPara?.text ||
-        "";
+      const canonCheck = canonicalAlnum(spanText || browserWord);
+      let matchedPara: ParagraphItem | undefined =
+        (canonCheck.length >= 2
+          ? scoredParas.find(({ para }) => canonicalAlnum(para.text).includes(canonCheck))?.para
+          : undefined) ?? scoredParas[0]?.para;
+
+      const seedText = browserWord || spanText || matchedPara?.text || "";
       if (!seedText) return;
 
       if (!matchedPara) {
-        const lowerSeed = seedText.replace(/\s+/g, " ").toLowerCase();
+        const canonSeed = canonicalAlnum(seedText);
         matchedPara = pageParas.find((p) =>
-          p.text.replace(/\s+/g, " ").toLowerCase().includes(lowerSeed)
+          canonSeed.length >= 2
+            ? canonicalAlnum(p.text).includes(canonSeed)
+            : p.text.toLowerCase().includes(seedText.toLowerCase())
         );
+      }
+
+      // Grab local prefix/suffix around the clicked span so repeated words snap to the exact clicked sentence!
+      let seedPrefix = "";
+      let seedSuffix = "";
+      if (tgt.tagName === "SPAN") {
+        const spans = Array.from(textLayerEl.querySelectorAll<HTMLElement>("span"));
+        const spIdx = spans.indexOf(tgt);
+        if (spIdx !== -1) {
+          const beforeSpan = spans
+            .slice(Math.max(0, spIdx - 3), spIdx)
+            .map((s) => s.textContent || "")
+            .join(" ");
+          const afterSpan = spans
+            .slice(spIdx + 1, spIdx + 4)
+            .map((s) => s.textContent || "")
+            .join(" ");
+          const wordOffset =
+            browserWord && spanText
+              ? spanText.toLowerCase().indexOf(browserWord.toLowerCase())
+              : -1;
+          if (wordOffset !== -1) {
+            seedPrefix = `${beforeSpan} ${spanText.slice(0, wordOffset)}`.slice(-32);
+            seedSuffix = `${spanText.slice(wordOffset + browserWord.length)} ${afterSpan}`.slice(0, 32);
+          } else {
+            seedPrefix = beforeSpan.slice(-32);
+            seedSuffix = afterSpan.slice(0, 32);
+          }
+        }
       }
 
       const fullPageText = textLayerEl.textContent ?? "";
       const candidates = computeSelectionUnits(
         seedText,
-        matchedPara ? matchedPara.text : fullPageText
+        matchedPara ? matchedPara.text : fullPageText,
+        { prefix: seedPrefix, suffix: seedSuffix }
       );
       const snappedUnit = doubleClickUnit;
       const snappedText = candidates[snappedUnit] || seedText;

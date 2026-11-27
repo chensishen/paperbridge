@@ -27,7 +27,8 @@ BOLD_FONT_TOKENS = ("bold", "bx", "medi", "demi", "heavy", "black", "sembd", "se
 CAPTION_RE = re.compile(r"^(figure|fig\.|table)\b", re.IGNORECASE)
 PAGE_NUM_RE = re.compile(r"^(?:page\s*)?(?:\d+|[ivxlcdm]+)(?:\s*(?:/|of)\s*\d+)?$", re.IGNORECASE)
 BULLET_START_RE = re.compile(r"^(?:[•▪‣◦●○\-–—*]|\[\d+\]|\(\d+\)|\d+\.\s)")
-TERMINAL_PUNCT_RE = re.compile(r"[.!?。！？:\"”’)\]]\s*$")
+FOOTNOTE_START_RE = re.compile(r"^(?:\d{1,2}|[*†‡])(?:\s|[A-Za-z]|https?://)")
+TERMINAL_PUNCT_RE = re.compile(r"[.!?。！？:\"”’)\]]\s*(?:\d{1,2}|[*†‡§])?\s*$")
 EXACT_SECTION_RE = re.compile(
     r"^(?:abstract|introduction|background|related\s+work|preliminaries|method(?:ology|s)?|"
     r"approach|architecture|model|experiments?|evaluation|results?|analysis|discussion|"
@@ -412,6 +413,13 @@ def _merge_shattered_blocks(
         if CAPTION_RE.match(curr.text) or BULLET_START_RE.match(curr.text):
             merged.append(curr)
             continue
+        # Never glue a smaller-font footnote block onto a body paragraph
+        if (
+            curr.avg_font_size < prev.avg_font_size - 0.8
+            and FOOTNOTE_START_RE.match(curr.text.strip())
+        ):
+            merged.append(curr)
+            continue
         if CAPTION_RE.match(prev.text) and gap_y > max(4.0, est_line_h * 0.45):
             merged.append(curr)
             continue
@@ -480,8 +488,8 @@ def _merge_shattered_blocks(
         starts_lower_cont = bool(curr.text) and (curr.text[0].islower() or curr.text[0] in ",;)]")
         is_mid_sentence = (not prev_ended) and (gap_y <= est_line_h * 0.80)
         if same_visual_line or is_tight_or_overlap or is_mid_sentence or (starts_lower_cont and gap_y <= est_line_h * 0.65):
-            # Keep exact font-size compatibility (don't glue footnotes onto body text)
-            if abs(prev.avg_font_size - curr.avg_font_size) <= max(2.2, body_median * 0.22):
+            # Keep strict font-size compatibility (don't glue 8pt footnotes onto 10pt body text!)
+            if abs(prev.avg_font_size - curr.avg_font_size) <= max(1.1, body_median * 0.12):
                 combined_lines = prev.lines + curr.lines
                 disp = join_lines_display(combined_lines)
                 norm = normalize_text(disp)
@@ -549,7 +557,8 @@ def _merge_cross_page_paragraphs(
         next_cont_char = bool(next_para.text) and (
             next_para.text[0].islower() or next_para.text[0] in ",;)]"
         )
-        if not (prev_ends_hyphen or next_cont_char):
+        # Require lowercase/continuation start so hyphenated footnotes never merge into uppercase next-page headings
+        if not next_cont_char:
             continue
 
         merged_txt = join_lines_display([prev_para.text, next_para.text])

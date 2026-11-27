@@ -12,10 +12,20 @@ export interface SelectionUnitCandidates {
 }
 
 const WORD_CHAR_RE = /[A-Za-z0-9\u4e00-\u9fff'-]/;
+const CANON_CHAR_RE = /[a-z0-9\u4e00-\u9fff]/;
 const ABBREV_END_RE = /\b(?:e\.g|i\.e|et\s+al|Fig|Figs|Eq|Eqs|Tab|Sec|vs|Dr|Prof|No|cf|al)\.$/i;
 
 function normalizeSpaces(s: string): string {
   return s.replace(/\s+/g, " ").trim();
+}
+
+export function canonicalAlnum(s: string): string {
+  let out = "";
+  const lower = s.toLowerCase();
+  for (let i = 0; i < lower.length; i++) {
+    if (CANON_CHAR_RE.test(lower[i])) out += lower[i];
+  }
+  return out;
 }
 
 function isSentenceBoundary(text: string, dotIdx: number): boolean {
@@ -26,14 +36,41 @@ function isSentenceBoundary(text: string, dotIdx: number): boolean {
   if (ch !== ".") return false;
   const prev = dotIdx > 0 ? text[dotIdx - 1] : "";
   const next = dotIdx + 1 < text.length ? text[dotIdx + 1] : "";
-  // Decimal or section number like 28.4 or 3.2.1
+  // Decimal or section number like 28.4 or 3.2.1 (NOT footnote superscript like "model.7 We" or "A.3 We")
   if (/\d/.test(prev) && /\d/.test(next)) return false;
+  // Allow optional trailing footnote digits/markers right after period (e.g. "library.1 Because", "model.7 We")
+  let afterIdx = dotIdx + 1;
+  while (afterIdx < text.length && /["'”’)\]]/.test(text[afterIdx])) {
+    afterIdx++;
+  }
+  if (afterIdx < text.length && /\d/.test(text[afterIdx])) {
+    // Only treat as footnote marker if preceded by non-digit and followed by whitespace/end
+    let dEnd = afterIdx;
+    while (dEnd < text.length && /\d/.test(text[dEnd]) && dEnd - afterIdx < 2) {
+      dEnd++;
+    }
+    if (!/\d/.test(prev) && (dEnd >= text.length || /\s/.test(text[dEnd]))) {
+      const sliceBefore = text.slice(Math.max(0, dotIdx - 12), dotIdx + 1);
+      if (!ABBREV_END_RE.test(sliceBefore)) return true;
+    }
+  }
   // Next char should be whitespace, quote/paren, or end of string
-  if (next && !/[\s"')\]}]/.test(next)) return false;
+  if (next && !/[\s"'”’)\]}]/.test(next)) return false;
   // Common academic abbreviations
   const sliceBefore = text.slice(Math.max(0, dotIdx - 12), dotIdx + 1);
   if (ABBREV_END_RE.test(sliceBefore)) return false;
   return true;
+}
+
+function advancePastTrailingFootnote(text: string, endIdx: number): number {
+  let e = endIdx;
+  while (e < text.length && /["'”’)\]]/.test(text[e])) e++;
+  let d = e;
+  while (d < text.length && /\d/.test(text[d]) && d - e < 2) d++;
+  if (d > e && (d >= text.length || /\s/.test(text[d]))) {
+    return d;
+  }
+  return e;
 }
 
 function extractWordAt(text: string, start: number, end: number): string {
@@ -57,7 +94,7 @@ function extractSentenceAt(text: string, start: number, end: number): string {
   let s = start;
   for (let i = start - 1; i >= 0; i--) {
     if (isSentenceBoundary(text, i)) {
-      s = i + 1;
+      s = advancePastTrailingFootnote(text, i + 1);
       break;
     }
     if (i === 0) s = 0;
@@ -65,7 +102,7 @@ function extractSentenceAt(text: string, start: number, end: number): string {
   let e = end;
   for (let i = Math.max(start, end - 1); i < text.length; i++) {
     if (isSentenceBoundary(text, i)) {
-      e = i + 1;
+      e = advancePastTrailingFootnote(text, i + 1);
       break;
     }
     if (i === text.length - 1) e = text.length;
@@ -75,11 +112,12 @@ function extractSentenceAt(text: string, start: number, end: number): string {
 
 /**
  * Given raw user selection and containing paragraph text, compute clean Word / Sentence / Paragraph
- * candidates and choose the most natural default unit.
+ * candidates and choose the most natural default unit. Optional prefix/suffix disambiguates repeated words.
  */
 export function computeSelectionUnits(
   rawSelected: string,
-  paragraphText: string
+  paragraphText: string,
+  context?: { prefix?: string; suffix?: string }
 ): SelectionUnitCandidates {
   const normRaw = normalizeSpaces(rawSelected);
   const normPara = normalizeSpaces(paragraphText);
@@ -92,13 +130,68 @@ export function computeSelectionUnits(
     };
   }
 
-  let idx = normPara.indexOf(normRaw);
-  if (idx === -1) {
-    idx = normPara.toLowerCase().indexOf(normRaw.toLowerCase());
+  const lowerPara = normPara.toLowerCase();
+  const lowerRaw = normRaw.toLowerCase();
+  const ctxPrefix = canonicalAlnum(context?.prefix || "").slice(-16);
+  const ctxSuffix = canonicalAlnum(context?.suffix || "").slice(0, 16);
+
+  // Find all occurrences of lowerRaw and score by surrounding context so repeated words pick the clicked one!
+  let idx = -1;
+  let matchLen = normRaw.length;
+  if (lowerRaw) {
+    let bestScore = -1;
+    let pos = 0;
+    while (pos <= lowerPara.length - lowerRaw.length) {
+      const found = lowerPara.indexOf(lowerRaw, pos);
+      if (found === -1) break;
+      let score = 0;
+      if (ctxPrefix) {
+        const before = canonicalAlnum(normPara.slice(Math.max(0, found - 32), found));
+        for (let k = 1; k <= Math.min(ctxPrefix.length, before.length); k++) {
+          if (before.endsWith(ctxPrefix.slice(-k))) score = Math.max(score, k);
+        }
+      }
+      if (ctxSuffix) {
+        const after = canonicalAlnum(
+          normPara.slice(found + lowerRaw.length, found + lowerRaw.length + 32)
+        );
+        for (let k = 1; k <= Math.min(ctxSuffix.length, after.length); k++) {
+          if (after.startsWith(ctxSuffix.slice(0, k))) score += k;
+        }
+      }
+      if (idx === -1 || score > bestScore) {
+        idx = found;
+        bestScore = score;
+      }
+      pos = found + 1;
+    }
   }
+
+  // Canonical alphanumeric fallback (handles hyphenated word clicks like "rep-" / "token-" -> "representations" / "tokenlevel")
+  if (idx === -1) {
+    const canonRaw = canonicalAlnum(normRaw);
+    if (canonRaw.length >= 2) {
+      const canonChars: string[] = [];
+      const origIdxMap: number[] = [];
+      for (let i = 0; i < lowerPara.length; i++) {
+        if (CANON_CHAR_RE.test(lowerPara[i])) {
+          canonChars.push(lowerPara[i]);
+          origIdxMap.push(i);
+        }
+      }
+      const canonPara = canonChars.join("");
+      const cIdx = canonPara.indexOf(canonRaw);
+      if (cIdx !== -1) {
+        idx = origIdxMap[cIdx];
+        const endOrig = origIdxMap[Math.min(origIdxMap.length - 1, cIdx + canonRaw.length - 1)];
+        matchLen = Math.max(1, endOrig - idx + 1);
+      }
+    }
+  }
+
   if (idx === -1 && normRaw.length >= 12) {
-    // Match first 20 chars as anchor when PDF.js ligature/hyphen differs slightly
-    idx = normPara.toLowerCase().indexOf(normRaw.slice(0, 20).toLowerCase());
+    idx = lowerPara.indexOf(lowerRaw.slice(0, 20));
+    matchLen = Math.min(normRaw.length, normPara.length - Math.max(0, idx));
   }
 
   if (idx === -1) {
@@ -111,7 +204,7 @@ export function computeSelectionUnits(
     };
   }
 
-  const end = Math.min(normPara.length, idx + normRaw.length);
+  const end = Math.min(normPara.length, idx + matchLen);
   const word = extractWordAt(normPara, idx, end);
   const sentence = extractSentenceAt(normPara, idx, end);
 
@@ -264,77 +357,120 @@ function findQuoteRangeInTextLayer(
 
   const fullNorm = normChars.join("");
 
-  // Collect all exact occurrences and pick the one closest to hint (prevents jumping to wrong paragraph!)
-  const matches: Array<{ idx: number; len: number }> = [];
+  // Collect exact whitespace-normalized matches first
+  const matches: Array<{ idx: number; len: number; map: Array<{ node: Text; offset: number }> }> = [];
   let searchFrom = 0;
   while (searchFrom <= fullNorm.length - targetNorm.length) {
     const found = fullNorm.indexOf(targetNorm, searchFrom);
     if (found === -1) break;
-    matches.push({ idx: found, len: targetNorm.length });
+    matches.push({ idx: found, len: targetNorm.length, map: charMap });
     searchFrom = found + Math.max(1, targetNorm.length);
     if (matches.length >= 40) break;
   }
 
-  // Fallback for minor hyphenation/ligature differences OR cross-page quotes (prefix on page N / suffix on page N+1)
-  if (matches.length === 0 && targetNorm.length > 20) {
-    const probeLen = Math.min(28, targetNorm.length);
-    const headProbe = targetNorm.slice(0, probeLen);
-    const hIdx = fullNorm.indexOf(headProbe);
-    if (hIdx !== -1) {
-      const tail = targetNorm.slice(-Math.min(18, targetNorm.length));
-      const tIdx = fullNorm.indexOf(tail, hIdx + headProbe.length - 4);
-      if (tIdx !== -1 && tIdx - hIdx < targetNorm.length + 40) {
-        matches.push({ idx: hIdx, len: tIdx + tail.length - hIdx });
-      } else {
-        // Cross-page first half: expand from headProbe while words match targetNorm
-        let endIdx = hIdx + headProbe.length;
-        const maxEnd = Math.min(fullNorm.length, hIdx + targetNorm.length + 24);
-        const targetWords = targetNorm.split(" ");
-        for (let w = 4; w <= targetWords.length; w++) {
-          const seg = targetWords.slice(Math.max(0, w - 3), w).join(" ");
-          if (seg.length < 6) continue;
-          const pos = fullNorm.indexOf(seg, endIdx - Math.min(24, seg.length));
-          if (pos !== -1 && pos <= maxEnd && pos - endIdx < 60) {
-            endIdx = Math.max(endIdx, pos + seg.length);
-          } else if (pos === -1 && w > 8) {
-            break;
-          }
-        }
-        matches.push({ idx: hIdx, len: endIdx - hIdx });
+  // Canonical alphanumeric stream: immune to PDF.js line-break hyphens ("en- tailment", "token- level", "Param- eters"),
+  // subscript splits ("BERT BASE"), typographic quotes, and math symbol spacing!
+  if (matches.length === 0) {
+    const canonChars: string[] = [];
+    const canonMap: Array<{ node: Text; offset: number }> = [];
+    for (let i = 0; i < normChars.length; i++) {
+      if (CANON_CHAR_RE.test(normChars[i])) {
+        canonChars.push(normChars[i]);
+        canonMap.push(charMap[i]);
       }
-    } else {
-      // Cross-page second half: match tailProbe at end of quote on page N+1 and walk backward
-      const tailProbe = targetNorm.slice(-probeLen);
-      const tIdx = fullNorm.indexOf(tailProbe);
-      if (tIdx !== -1) {
-        let startIdx = tIdx;
-        const endIdx = tIdx + tailProbe.length;
-        const targetWords = targetNorm.split(" ");
-        for (let w = targetWords.length - 4; w >= 0; w--) {
-          const seg = targetWords.slice(w, Math.min(targetWords.length, w + 3)).join(" ");
-          if (seg.length < 6) continue;
-          const searchStart = Math.max(0, startIdx - 60);
-          const pos = fullNorm.indexOf(seg, searchStart);
-          if (pos !== -1 && pos < startIdx) {
-            startIdx = pos;
-          } else if (pos === -1 && targetWords.length - w > 8) {
-            break;
+    }
+    const fullCanon = canonChars.join("");
+    const targetCanon = canonicalAlnum(quote);
+
+    if (targetCanon.length >= 2) {
+      let cFrom = 0;
+      while (cFrom <= fullCanon.length - targetCanon.length) {
+        const found = fullCanon.indexOf(targetCanon, cFrom);
+        if (found === -1) break;
+        matches.push({ idx: found, len: targetCanon.length, map: canonMap });
+        cFrom = found + Math.max(1, targetCanon.length);
+        if (matches.length >= 40) break;
+      }
+
+      // Cross-page partial paragraph fallback on the canonical stream (prefix on page N OR suffix on page N+1)
+      if (matches.length === 0 && targetCanon.length >= 24) {
+        const probeLen = Math.min(24, Math.floor(targetCanon.length * 0.4));
+        const headCanon = targetCanon.slice(0, probeLen);
+        const hIdx = fullCanon.indexOf(headCanon);
+        if (hIdx !== -1) {
+          // Walk forward matching as much of targetCanon as exists on this page (tolerating tiny 1-2 char symbol diffs)
+          let endC = hIdx + headCanon.length;
+          let tPos = headCanon.length;
+          const chunk = 12;
+          while (tPos + chunk <= targetCanon.length) {
+            const seg = targetCanon.slice(tPos, tPos + chunk);
+            const nextPos = fullCanon.indexOf(seg, Math.max(hIdx, endC - 4));
+            if (nextPos !== -1 && nextPos - endC <= 32) {
+              endC = nextPos + chunk;
+              tPos += chunk;
+            } else {
+              // Advance slowly to check remaining tail on this page
+              const tailSeg = targetCanon.slice(tPos, Math.min(targetCanon.length, tPos + 6));
+              const tinyPos =
+                tailSeg.length >= 4 ? fullCanon.indexOf(tailSeg, Math.max(hIdx, endC - 2)) : -1;
+              if (tinyPos !== -1 && tinyPos - endC <= 12) {
+                endC = tinyPos + tailSeg.length;
+                tPos += tailSeg.length;
+              } else {
+                break;
+              }
+            }
+          }
+          // Consume any final matching suffix chars
+          while (
+            tPos < targetCanon.length &&
+            endC < fullCanon.length &&
+            fullCanon[endC] === targetCanon[tPos]
+          ) {
+            endC++;
+            tPos++;
+          }
+          matches.push({ idx: hIdx, len: Math.max(headCanon.length, endC - hIdx), map: canonMap });
+        } else {
+          // Second half on page N+1: match tailCanon and walk backward cleanly
+          const tailCanon = targetCanon.slice(-probeLen);
+          const tIdx = fullCanon.indexOf(tailCanon);
+          if (tIdx !== -1) {
+            let startC = tIdx;
+            const endC = tIdx + tailCanon.length;
+            let tPos = targetCanon.length - tailCanon.length;
+            const chunk = 12;
+            while (tPos - chunk >= 0) {
+              const seg = targetCanon.slice(tPos - chunk, tPos);
+              const searchStart = Math.max(0, startC - chunk - 32);
+              const prevPos = fullCanon.lastIndexOf(seg, startC);
+              if (prevPos !== -1 && prevPos >= searchStart) {
+                startC = prevPos;
+                tPos -= chunk;
+              } else {
+                break;
+              }
+            }
+            while (tPos > 0 && startC > 0 && fullCanon[startC - 1] === targetCanon[tPos - 1]) {
+              startC--;
+              tPos--;
+            }
+            matches.push({ idx: startC, len: endC - startC, map: canonMap });
           }
         }
-        matches.push({ idx: startIdx, len: endIdx - startIdx });
       }
     }
   }
 
   if (matches.length === 0) return null;
   if (matches.length === 1 || !hint) {
-    return buildRangeFromCharMap(charMap, matches[0].idx, matches[0].len);
+    return buildRangeFromCharMap(matches[0].map, matches[0].idx, matches[0].len);
   }
 
   let bestRange: Range | null = null;
   let bestScore = Infinity;
   for (const m of matches) {
-    const rng = buildRangeFromCharMap(charMap, m.idx, m.len);
+    const rng = buildRangeFromCharMap(m.map, m.idx, m.len);
     if (!rng) continue;
     const sc = scoreRangeAgainstHint(rng, hint);
     if (sc < bestScore) {
