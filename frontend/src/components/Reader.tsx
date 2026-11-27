@@ -19,11 +19,12 @@ import {
   resolveAnchorApi,
   saveReadingSessionApi,
 } from "../api/client";
-import { useAppStore } from "../store/appStore";
+import { ActiveHighlight, useAppStore } from "../store/appStore";
 import {
   canonicalAlnum,
   computeSelectionUnits,
   findQuoteRectsInTextLayer,
+  findSearchTermRectsInBboxes,
   PageRelativeRect,
   SelectionUnit,
   SelectionUnitCandidates,
@@ -93,12 +94,7 @@ interface PdfPageCanvasProps {
   focusedParaId: string | null;
   onFocusPara: (paraId: string) => void;
   onActivatePara: (para: ParagraphItem) => void;
-  activeHighlight: {
-    page: number;
-    paragraphId?: string;
-    bboxes: number[][];
-    quote?: string;
-  } | null;
+  activeHighlight: ActiveHighlight | null;
   pinnedBboxes: number[][];
 }
 
@@ -126,6 +122,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
   const [renderFailed, setRenderFailed] = useState(false);
   const [textLayerVersion, setTextLayerVersion] = useState(0);
   const [markRects, setMarkRects] = useState<Array<{ note: NoteItem; rects: PageRelativeRect[] }>>([]);
+  const [searchMatchRects, setSearchMatchRects] = useState<PageRelativeRect[]>([]);
 
   const widthPx = Math.round(baseWidth * scale);
   const heightPx = Math.round(baseHeight * scale);
@@ -258,6 +255,48 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
   }, [activeHighlight, pageNumber]);
   const hasPageHighlight = pageHighlightBboxes.length > 0;
 
+  // Compute pinpoint keyword highlight rects for search hits (distinct from whole-paragraph highlights!)
+  useEffect(() => {
+    if (
+      !isNearViewport ||
+      !activeHighlight ||
+      activeHighlight.kind !== "search" ||
+      pageHighlightBboxes.length === 0 ||
+      !activeHighlight.matchTerms?.length
+    ) {
+      setSearchMatchRects([]);
+      return;
+    }
+    const textContainer = textLayerRef.current;
+    const pageEl = pageElRef.current;
+    if (!textContainer || !pageEl) {
+      setSearchMatchRects([]);
+      return;
+    }
+    const rects = findSearchTermRectsInBboxes(
+      textContainer,
+      pageEl,
+      activeHighlight.matchTerms,
+      pageHighlightBboxes,
+      scale
+    );
+    setSearchMatchRects(rects);
+  }, [isNearViewport, activeHighlight, pageHighlightBboxes, scale, textLayerVersion]);
+
+  const searchFrameBox = useMemo(() => {
+    if (!hasPageHighlight || activeHighlight?.kind !== "search") return null;
+    const minX = Math.min(...pageHighlightBboxes.map((b) => b[0]));
+    const minY = Math.min(...pageHighlightBboxes.map((b) => b[1]));
+    const maxX = Math.max(...pageHighlightBboxes.map((b) => b[2]));
+    const maxY = Math.max(...pageHighlightBboxes.map((b) => b[3]));
+    return {
+      left: minX * scale - 3,
+      top: minY * scale - 2,
+      width: Math.max(8, (maxX - minX) * scale + 6),
+      height: Math.max(8, (maxY - minY) * scale + 4),
+    };
+  }, [hasPageHighlight, activeHighlight?.kind, pageHighlightBboxes, scale]);
+
   return (
     <div
       ref={pageElRef}
@@ -314,19 +353,63 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
         <>
           <canvas ref={canvasRef} style={{ display: "block" }} />
 
-          {/* Layer 1: paragraph bbox highlights (§9.2, supports cross-page paragraphs cleanly) */}
-          {pageHighlightBboxes.map((bb, i) => (
-            <div
-              key={`hl-${i}`}
-              className="pb-bbox-highlight"
-              style={{
-                left: `${bb[0] * scale}px`,
-                top: `${bb[1] * scale}px`,
-                width: `${Math.max(4, (bb[2] - bb[0]) * scale)}px`,
-                height: `${Math.max(4, (bb[3] - bb[1]) * scale)}px`,
-              }}
-            />
-          ))}
+          {/* Layer 1: active jump highlights — cleanly distinguished between search keyword, TOC chapter, and passage */}
+          {activeHighlight?.kind === "search" ? (
+            <>
+              {searchFrameBox && (
+                <div
+                  data-testid="pb-search-para-frame"
+                  className="pb-search-para-frame"
+                  style={{
+                    left: `${searchFrameBox.left}px`,
+                    top: `${searchFrameBox.top}px`,
+                    width: `${searchFrameBox.width}px`,
+                    height: `${searchFrameBox.height}px`,
+                  }}
+                />
+              )}
+              {searchMatchRects.map((r, i) => (
+                <div
+                  key={`shl-${i}`}
+                  data-testid="pb-search-match-highlight"
+                  className="pb-search-match-highlight"
+                  style={{
+                    left: `${r.left}px`,
+                    top: `${r.top}px`,
+                    width: `${Math.max(4, r.width)}px`,
+                    height: `${Math.max(4, r.height)}px`,
+                  }}
+                />
+              ))}
+            </>
+          ) : activeHighlight?.kind === "toc" ? (
+            pageHighlightBboxes.map((bb, i) => (
+              <div
+                key={`thl-${i}`}
+                data-testid={i === 0 ? "pb-toc-highlight" : undefined}
+                className="pb-toc-highlight"
+                style={{
+                  left: `${bb[0] * scale - 3}px`,
+                  top: `${bb[1] * scale - 1}px`,
+                  width: `${Math.max(6, (bb[2] - bb[0]) * scale + 6)}px`,
+                  height: `${Math.max(6, (bb[3] - bb[1]) * scale + 2)}px`,
+                }}
+              />
+            ))
+          ) : (
+            pageHighlightBboxes.map((bb, i) => (
+              <div
+                key={`hl-${i}`}
+                className="pb-bbox-highlight"
+                style={{
+                  left: `${bb[0] * scale}px`,
+                  top: `${bb[1] * scale}px`,
+                  width: `${Math.max(4, (bb[2] - bb[0]) * scale)}px`,
+                  height: `${Math.max(4, (bb[3] - bb[1]) * scale)}px`,
+                }}
+              />
+            ))
+          )}
 
           {/* Layer 2: accessible & verifiable quote highlight marker (§9.2, T-32) */}
           {hasPageHighlight && activeHighlight && activeHighlight.page === pageNumber && (
@@ -338,7 +421,10 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
                 top: `${pageHighlightBboxes[0][1] * scale}px`,
                 width: `${Math.max(8, (pageHighlightBboxes[0][2] - pageHighlightBboxes[0][0]) * scale)}px`,
                 height: `${Math.max(8, (pageHighlightBboxes[0][3] - pageHighlightBboxes[0][1]) * scale)}px`,
-                background: "rgba(234, 179, 8, 0.22)",
+                background:
+                  activeHighlight.kind === "search" || activeHighlight.kind === "toc"
+                    ? "transparent"
+                    : "rgba(234, 179, 8, 0.22)",
                 pointerEvents: "none",
                 color: "transparent",
                 overflow: "hidden",

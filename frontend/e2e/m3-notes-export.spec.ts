@@ -76,7 +76,9 @@ test("T-17, T-18, T-19, T-20, T-63: save note from selection, read-only quote, l
   const noteId = await noteCard.getAttribute("data-note-id");
   expect(noteId).toBeTruthy();
 
-  await page.getByTestId(`pb-note-toggle-${noteId}`).click();
+  // Double-click note card opens editor; no separate "定位" button; delete is a compact icon button
+  await expect(page.getByTestId(`pb-note-locate-${noteId}`)).toHaveCount(0);
+  await page.getByTestId(`pb-note-toggle-${noteId}`).dblclick();
   await expect(page.getByTestId("pb-note-quote-readonly")).toContainText("原文引文，不可编辑");
   // Quote must NOT be an input/textarea
   await expect(page.getByTestId("pb-note-quote-readonly").locator("input, textarea")).toHaveCount(0);
@@ -86,23 +88,24 @@ test("T-17, T-18, T-19, T-20, T-63: save note from selection, read-only quote, l
   await page.getByTestId(`pb-note-save-${noteId}`).click();
   await expect(page.getByTestId("pb-live-region")).toContainText("批注已保存");
 
-  // Jump to page 1, then click Locate on note -> jumps back to page 5 with highlight & return button (T-19)
+  // Jump to page 1, then single-click note card to locate -> jumps back to page 5 with highlight & return button (T-19)
   await pageInput.fill("1");
   await pageInput.press("Enter");
   await expect(pageInput).toHaveValue("1");
-  await page.getByTestId(`pb-note-locate-${noteId}`).click();
+  await page.getByTestId(`pb-note-toggle-${noteId}`).click();
   await expect(pageInput).toHaveValue("5");
   await expect(page.getByTestId("pb-active-highlight")).toBeAttached();
   await page.getByTestId("pb-return-pos-btn").click();
   await expect(pageInput).toHaveValue("1");
 
-  // T-20: break anchor on note via test hook -> reload -> displays "锚点失效", clicking Locate does not jump
+  // T-20: break anchor on note via test hook -> reload -> displays "锚点失效", clicking note does not jump
   await request.post(`/api/_test/break-anchor/${noteId}`);
   await page.reload();
   await page.getByRole("tab", { name: "笔记" }).click();
   await expect(page.getByTestId(`pb-note-broken-badge-${noteId}`)).toContainText("锚点失效");
-  await expect(page.getByTestId(`pb-note-locate-${noteId}`)).toHaveAttribute("aria-disabled", "true");
-  await page.getByTestId(`pb-note-locate-${noteId}`).click({ force: true });
+  await expect(page.getByTestId(`pb-note-toggle-${noteId}`)).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId(`pb-note-toggle-${noteId}`).click({ force: true });
+  await page.waitForTimeout(240);
   await expect(page.getByTestId("pb-page-input")).toHaveValue("1");
 
   // Open Export Preview dialog and verify rendered vs raw toggle & filename
@@ -150,8 +153,8 @@ test("T-64 & T-65: unsaved annotation draft guard, reload recovery, and delete n
   await page.goto("/");
   await page.getByRole("tab", { name: "笔记" }).click();
 
-  // Expand n1 and type unsaved draft
-  await page.getByTestId(`pb-note-toggle-${n1.id}`).click();
+  // Double-click n1 to expand and type unsaved draft
+  await page.getByTestId(`pb-note-toggle-${n1.id}`).dblclick();
   const input1 = page.getByTestId(`pb-note-annotation-input-${n1.id}`);
   await input1.fill("未保存的草稿修改内容");
   await page.waitForTimeout(380); // let 300ms debounce write localStorage
@@ -178,8 +181,8 @@ test("T-64 & T-65: unsaved annotation draft guard, reload recovery, and delete n
   await expect(page.getByTestId("pb-draft-restored-hint")).toContainText("已恢复上次未保存的批注");
   await expect(page.getByTestId(`pb-note-annotation-input-${n1.id}`)).toHaveValue("未保存的草稿修改内容");
 
-  // Switching to n2 and choosing "保存并离开" saves n1 and clears localStorage draft
-  await page.getByTestId(`pb-note-toggle-${n2.id}`).click();
+  // Double-clicking n2 and choosing "保存并离开" saves n1 and clears localStorage draft
+  await page.getByTestId(`pb-note-toggle-${n2.id}`).dblclick();
   await expect(page.getByTestId("pb-unsaved-draft-dialog")).toBeVisible();
   await page.getByTestId("pb-dialog-action-save-and-leave").click();
   await expect(page.getByTestId("pb-unsaved-draft-dialog")).toHaveCount(0);

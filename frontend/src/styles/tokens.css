@@ -298,6 +298,33 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
   z-index: 1;
 }
 
+.pb-toc-highlight {
+  position: absolute;
+  background: rgba(59, 130, 246, 0.18);
+  border-left: 3px solid var(--pb-accent);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pb-search-para-frame {
+  position: absolute;
+  background: rgba(37, 99, 235, 0.05);
+  border: 1.5px dashed rgba(37, 99, 235, 0.38);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pb-search-match-highlight {
+  position: absolute;
+  background: rgba(249, 115, 22, 0.38);
+  border-bottom: 2px solid rgba(234, 88, 12, 0.9);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .pb-selection-mark {
   position: absolute;
   background: rgba(37, 99, 235, 0.16);

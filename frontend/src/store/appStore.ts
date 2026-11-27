@@ -26,6 +26,8 @@ export interface ActiveHighlight {
   paragraphId?: string;
   bboxes: number[][];
   quote?: string;
+  kind?: "default" | "search" | "toc";
+  matchTerms?: string[];
 }
 
 export interface SelectionState {

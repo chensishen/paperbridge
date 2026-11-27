@@ -787,8 +787,50 @@ export function App(): React.ReactElement {
       }
       setInlineNavError(null);
       recordReturnPositionIfEmpty(triggerEl);
+
+      // Locate exact heading/opening paragraph for this chapter to scroll accurately & highlight its region
+      const normTitle = ch.title.replace(/\s+/g, " ").trim().toLowerCase();
+      const chParasOnStart = paragraphs.filter(
+        (p) => p.chapter_id === ch.id && p.page === ch.page_start
+      );
+      const targetPara =
+        chParasOnStart.find(
+          (p) =>
+            p.kind === "heading" &&
+            normTitle.length >= 2 &&
+            p.text.replace(/\s+/g, " ").toLowerCase().includes(normTitle.slice(0, 24))
+        ) ??
+        chParasOnStart.find((p) => p.kind === "heading") ??
+        paragraphs.find(
+          (p) =>
+            p.page === ch.page_start &&
+            normTitle.length >= 2 &&
+            p.text.replace(/\s+/g, " ").toLowerCase().includes(normTitle.slice(0, 24))
+        ) ??
+        chParasOnStart[0] ??
+        paragraphs.find((p) => p.chapter_id === ch.id);
+
+      let ratio = 0;
+      if (targetPara && targetPara.bboxes.length > 0) {
+        const startPageBbs = targetPara.bboxes.filter(
+          (b) => (b.length >= 5 ? Math.round(b[4]) : targetPara.page) === ch.page_start
+        );
+        const bbs = startPageBbs.length > 0 ? startPageBbs : targetPara.bboxes;
+        const minY = Math.min(...bbs.map((b) => b[1]));
+        ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
+        setActiveHighlight({
+          page: targetPara.page,
+          paragraphId: targetPara.id,
+          bboxes: bbs,
+          quote: targetPara.text,
+          kind: "toc",
+        });
+      } else {
+        setActiveHighlight(null);
+      }
+
       setPageInput(String(ch.page_start));
-      readerRef.current.jumpToPosition(ch.page_start, 0);
+      readerRef.current.jumpToPosition(ch.page_start, ratio);
       if (breakpoint === "narrow") {
         setLeftCollapsed(true);
       }
@@ -802,11 +844,24 @@ export function App(): React.ReactElement {
       recordReturnPositionIfEmpty(triggerEl);
       const minY = hit.bboxes.length ? Math.min(...hit.bboxes.map((b) => b[1])) : 0;
       const ratio = Math.max(0, Math.min(0.88, (minY - 60) / 842));
+
+      // Extract exact matched terms from snippet highlight intervals + query tokens for pinpoint word highlight
+      const snippetTerms = hit.highlights
+        .map(([s, e]) => hit.snippet.slice(s, e).trim())
+        .filter((t) => t.length >= 2);
+      const queryTerms = searchQuery
+        .split(/[\s()*:^~+|&<>\\/,;!?[\]{}"]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2);
+      const matchTerms = Array.from(new Set([...snippetTerms, ...queryTerms]));
+
       setActiveHighlight({
         page: hit.page,
         paragraphId: hit.paragraph_id,
         bboxes: hit.bboxes,
         quote: hit.snippet.replace(/^…|…$/g, ""),
+        kind: "search",
+        matchTerms,
       });
       setPageInput(String(hit.page));
       readerRef.current.jumpToPosition(hit.page, ratio);

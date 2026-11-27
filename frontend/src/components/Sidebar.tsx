@@ -199,20 +199,6 @@ export function Sidebar({
                     }}
                   >
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                      {ch.source === "heuristic" && (
-                        <span
-                          style={{
-                            fontSize: "0.68rem",
-                            padding: "1px 4px",
-                            borderRadius: "3px",
-                            border: "1px solid var(--pb-border)",
-                            background: "var(--pb-surface-subtle)",
-                            flexShrink: 0,
-                          }}
-                        >
-                          识别
-                        </span>
-                      )}
                       <span>{ch.title}</span>
                     </span>
                     <span style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", flexShrink: 0 }}>

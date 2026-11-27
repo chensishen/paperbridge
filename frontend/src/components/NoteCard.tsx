@@ -64,6 +64,15 @@ export function NoteCard({
   onRequestDelete,
 }: NoteCardProps): React.ReactElement {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (expanded && autoFocusTextarea) {
@@ -93,13 +102,38 @@ export function NoteCard({
         padding: "8px 10px",
       }}
     >
-      {/* Header row */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+      {/* Header row: single-click locates in PDF, double-click opens editor, small icon button deletes */}
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "6px" }}>
         <button
           type="button"
           data-testid={`pb-note-toggle-${note.id}`}
           aria-expanded={expanded}
-          onClick={onToggleExpand}
+          aria-disabled={!note.anchor_valid && !expanded ? "true" : undefined}
+          title={
+            note.anchor_valid
+              ? "单击定位到原文，双击编辑批注"
+              : "锚点失效（双击仍可编辑或删除批注）"
+          }
+          onClick={(e) => {
+            if (clickTimerRef.current !== null) {
+              window.clearTimeout(clickTimerRef.current);
+              clickTimerRef.current = null;
+            }
+            if (e.detail >= 2 || !note.anchor_valid) return;
+            const targetEl = e.currentTarget;
+            clickTimerRef.current = window.setTimeout(() => {
+              clickTimerRef.current = null;
+              onLocate(targetEl);
+            }, 180);
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            if (clickTimerRef.current !== null) {
+              window.clearTimeout(clickTimerRef.current);
+              clickTimerRef.current = null;
+            }
+            onToggleExpand();
+          }}
           style={{
             flex: 1,
             textAlign: "left",
@@ -108,99 +142,103 @@ export function NoteCard({
             color: "var(--pb-text)",
             padding: "2px 0",
             cursor: "pointer",
-            fontWeight: 600,
-            fontSize: "0.84rem",
           }}
         >
-          <span>
-            p.{note.page}
-            {note.anchor_valid && note.chapter_title ? ` · ${note.chapter_title}` : ""}
-          </span>
-          {!note.anchor_valid && (
-            <span
-              data-testid={`pb-note-broken-badge-${note.id}`}
-              style={{
-                marginLeft: "6px",
-                fontSize: "0.74rem",
-                padding: "1px 5px",
-                borderRadius: "4px",
-                background: "var(--pb-warn-bg)",
-                color: "var(--pb-warn)",
-                border: "1px solid var(--pb-warn)",
-              }}
-            >
-              ⚠ 锚点失效
+          <div style={{ fontWeight: 600, fontSize: "0.84rem", lineHeight: 1.35 }}>
+            <span>
+              p.{note.page}
+              {note.anchor_valid && note.chapter_title ? ` · ${note.chapter_title}` : ""}
             </span>
-          )}
-          {isDirty && (
-            <span
-              style={{
-                marginLeft: "6px",
-                fontSize: "0.72rem",
-                color: "var(--pb-accent)",
-              }}
-            >
-              ● 未保存
-            </span>
+            {!note.anchor_valid && (
+              <span
+                data-testid={`pb-note-broken-badge-${note.id}`}
+                style={{
+                  marginLeft: "6px",
+                  fontSize: "0.72rem",
+                  padding: "1px 5px",
+                  borderRadius: "4px",
+                  background: "var(--pb-warn-bg)",
+                  color: "var(--pb-warn)",
+                  border: "1px solid var(--pb-warn)",
+                }}
+              >
+                ⚠ 锚点失效
+              </span>
+            )}
+            {isDirty && (
+              <span
+                style={{
+                  marginLeft: "6px",
+                  fontSize: "0.72rem",
+                  color: "var(--pb-accent)",
+                }}
+              >
+                ● 未保存
+              </span>
+            )}
+          </div>
+
+          {!expanded && (
+            <div style={{ marginTop: "5px", fontSize: "0.8rem", color: "var(--pb-text-muted)", fontWeight: 400 }}>
+              <div style={{ fontFamily: "var(--pb-font-serif)", fontStyle: "italic", lineHeight: 1.4 }}>
+                “{note.quote.slice(0, 72)}
+                {note.quote.length > 72 ? "…" : ""}”
+              </div>
+              {note.annotation && (
+                <div style={{ marginTop: "4px", color: "var(--pb-text)", lineHeight: 1.4 }}>
+                  {note.annotation.slice(0, 60)}
+                  {note.annotation.length > 60 ? "…" : ""}
+                </div>
+              )}
+            </div>
           )}
         </button>
 
-        <div style={{ display: "inline-flex", gap: "4px", flexShrink: 0 }}>
-          <button
-            type="button"
-            data-testid={`pb-note-locate-${note.id}`}
-            aria-disabled={!note.anchor_valid}
-            onClick={(e) => {
-              if (note.anchor_valid) onLocate(e.currentTarget);
-            }}
-            style={{
-              minHeight: "28px",
-              padding: "2px 8px",
-              borderRadius: "4px",
-              border: "1px solid var(--pb-border-light)",
-              background: note.anchor_valid ? "var(--pb-surface)" : "var(--pb-surface-subtle)",
-              color: note.anchor_valid ? "var(--pb-accent)" : "var(--pb-text-muted)",
-              cursor: note.anchor_valid ? "pointer" : "not-allowed",
-              fontSize: "0.78rem",
-            }}
+        <button
+          type="button"
+          data-testid={`pb-note-delete-${note.id}`}
+          aria-label="删除笔记"
+          title="删除笔记"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRequestDelete();
+          }}
+          style={{
+            minHeight: "28px",
+            minWidth: "28px",
+            width: "28px",
+            height: "28px",
+            padding: 0,
+            borderRadius: "6px",
+            border: "1px solid transparent",
+            background: "transparent",
+            color: "var(--pb-text-muted)",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <svg
+            aria-hidden="true"
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            定位
-          </button>
-          <button
-            type="button"
-            data-testid={`pb-note-delete-${note.id}`}
-            onClick={onRequestDelete}
-            style={{
-              minHeight: "28px",
-              padding: "2px 8px",
-              borderRadius: "4px",
-              border: "1px solid var(--pb-border-light)",
-              background: "var(--pb-surface)",
-              color: "var(--pb-danger)",
-              cursor: "pointer",
-              fontSize: "0.78rem",
-            }}
-          >
-            删除
-          </button>
-        </div>
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6" />
+            <path d="M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+          </svg>
+        </button>
       </div>
-
-      {/* Collapsed preview */}
-      {!expanded && (
-        <div style={{ marginTop: "6px", fontSize: "0.82rem", color: "var(--pb-text-muted)" }}>
-          <div style={{ fontFamily: "var(--pb-font-serif)", fontStyle: "italic" }}>
-            “{note.quote.slice(0, 72)}
-            {note.quote.length > 72 ? "…" : ""}”
-          </div>
-          {note.annotation && (
-            <div style={{ marginTop: "4px", color: "var(--pb-text)" }}>
-              {note.annotation.slice(0, 60)}
-              {note.annotation.length > 60 ? "…" : ""}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Expanded body */}
       {expanded && (
@@ -364,6 +402,22 @@ export function NoteCard({
             )}
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px", marginTop: "6px" }}>
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                style={{
+                  minHeight: "30px",
+                  padding: "4px 10px",
+                  borderRadius: "5px",
+                  border: "1px solid var(--pb-border-light)",
+                  background: "var(--pb-surface)",
+                  color: "var(--pb-text-muted)",
+                  cursor: "pointer",
+                  fontSize: "0.8rem",
+                }}
+              >
+                收起
+              </button>
               <button
                 type="button"
                 data-testid={`pb-note-save-${note.id}`}

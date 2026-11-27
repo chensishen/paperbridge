@@ -548,3 +548,149 @@ export function findQuoteRectsInTextLayer(
     return [];
   }
 }
+
+/**
+ * Find exact page-relative highlight rectangles for search terms ONLY inside the target paragraph's bboxes.
+ * Keeps search highlights pinpoint-accurate on matched words instead of washing out the entire paragraph.
+ */
+export function findSearchTermRectsInBboxes(
+  textContainer: HTMLElement,
+  pageEl: HTMLElement,
+  terms: string[],
+  bboxesOnPage: number[][],
+  scale: number
+): PageRelativeRect[] {
+  const cleanTerms = Array.from(
+    new Set(
+      terms
+        .map((t) => normalizeSpaces(t).toLowerCase())
+        .filter((t) => t.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+  if (!cleanTerms.length || !bboxesOnPage.length) return [];
+
+  const pageRect = pageEl.getBoundingClientRect();
+  const minX = Math.min(...bboxesOnPage.map((b) => b[0])) - 8;
+  const maxX = Math.max(...bboxesOnPage.map((b) => b[2])) + 8;
+  const minY = Math.min(...bboxesOnPage.map((b) => b[1])) - 8;
+  const maxY = Math.max(...bboxesOnPage.map((b) => b[3])) + 8;
+
+  // Filter spans strictly inside the matched paragraph bounding box
+  const allSpans = Array.from(textContainer.querySelectorAll<HTMLElement>("span"));
+  const scopedSpans = allSpans.filter((sp) => {
+    const r = sp.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const cx = (r.left + r.right) / 2;
+    const cy = (r.top + r.bottom) / 2;
+    const px = (cx - pageRect.left) / scale;
+    const py = (cy - pageRect.top) / scale;
+    return px >= minX && px <= maxX && py >= minY && py <= maxY;
+  });
+  if (!scopedSpans.length) return [];
+
+  // Build normalized stream restricted to scopedSpans
+  const normChars: string[] = [];
+  const charMap: Array<{ node: Text; offset: number }> = [];
+  let prevWasSpace = true;
+
+  for (const sp of scopedSpans) {
+    const firstChild = sp.firstChild;
+    if (!firstChild || firstChild.nodeType !== Node.TEXT_NODE) continue;
+    const textNode = firstChild as Text;
+    const val = textNode.nodeValue || "";
+    if (!val) continue;
+
+    if (!prevWasSpace && val[0] && !/\s/.test(val[0])) {
+      normChars.push(" ");
+      charMap.push({ node: textNode, offset: 0 });
+      prevWasSpace = true;
+    }
+    for (let i = 0; i < val.length; i++) {
+      const ch = val[i];
+      if (/\s/.test(ch)) {
+        if (!prevWasSpace) {
+          normChars.push(" ");
+          charMap.push({ node: textNode, offset: i });
+          prevWasSpace = true;
+        }
+      } else {
+        normChars.push(ch.toLowerCase());
+        charMap.push({ node: textNode, offset: i });
+        prevWasSpace = false;
+      }
+    }
+  }
+
+  const fullNorm = normChars.join("");
+  const canonChars: string[] = [];
+  const canonMap: Array<{ node: Text; offset: number }> = [];
+  for (let i = 0; i < normChars.length; i++) {
+    if (CANON_CHAR_RE.test(normChars[i])) {
+      canonChars.push(normChars[i]);
+      canonMap.push(charMap[i]);
+    }
+  }
+  const fullCanon = canonChars.join("");
+
+  const rawRects: PageRelativeRect[] = [];
+  const pushRangeRects = (rng: Range | null) => {
+    if (!rng) return;
+    for (const r of Array.from(rng.getClientRects())) {
+      if (r.width >= 2 && r.height >= 2) {
+        rawRects.push({
+          left: r.left - pageRect.left,
+          top: r.top - pageRect.top,
+          width: r.width,
+          height: r.height,
+        });
+      }
+    }
+  };
+
+  for (const term of cleanTerms) {
+    let foundAny = false;
+    let pos = 0;
+    while (pos <= fullNorm.length - term.length) {
+      const idx = fullNorm.indexOf(term, pos);
+      if (idx === -1) break;
+      foundAny = true;
+      pushRangeRects(buildRangeFromCharMap(charMap, idx, term.length));
+      pos = idx + term.length;
+    }
+    if (!foundAny) {
+      const cTerm = canonicalAlnum(term);
+      if (cTerm.length >= 2) {
+        let cPos = 0;
+        while (cPos <= fullCanon.length - cTerm.length) {
+          const cIdx = fullCanon.indexOf(cTerm, cPos);
+          if (cIdx === -1) break;
+          pushRangeRects(buildRangeFromCharMap(canonMap, cIdx, cTerm.length));
+          cPos = cIdx + cTerm.length;
+        }
+      }
+    }
+  }
+
+  // Deduplicate/merge overlapping rects on the same line
+  rawRects.sort((a, b) => a.top - b.top || a.left - b.left);
+  const merged: PageRelativeRect[] = [];
+  for (const rel of rawRects) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      Math.abs(prev.top - rel.top) <= 4 &&
+      Math.abs(prev.height - rel.height) <= 5 &&
+      rel.left <= prev.left + prev.width + 2
+    ) {
+      const right = Math.max(prev.left + prev.width, rel.left + rel.width);
+      const bottom = Math.max(prev.top + prev.height, rel.top + rel.height);
+      prev.left = Math.min(prev.left, rel.left);
+      prev.top = Math.min(prev.top, rel.top);
+      prev.width = right - prev.left;
+      prev.height = bottom - prev.top;
+    } else {
+      merged.push({ ...rel });
+    }
+  }
+  return merged;
+}

@@ -233,7 +233,14 @@ export function NotesPanel({
   return (
     <div data-testid="pb-notes-panel" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-        <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>阅读笔记（{notes.length}）</span>
+        <div>
+          <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>阅读笔记（{notes.length}）</span>
+          {notes.length > 0 && (
+            <div style={{ fontSize: "0.72rem", color: "var(--pb-text-muted)", marginTop: "2px" }}>
+              单击定位原文 · 双击编辑批注
+            </div>
+          )}
+        </div>
         <button
           type="button"
           data-testid="pb-open-export-preview-btn"
