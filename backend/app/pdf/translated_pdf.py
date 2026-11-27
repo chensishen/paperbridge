@@ -124,18 +124,17 @@ def _fit_textwriter(
     lineheight: float,
     color: tuple[float, float, float],
 ) -> fitz.TextWriter:
-    """Create a TextWriter whose text fits cleanly inside `draw_rect`, auto-shrinking if needed."""
-    min_pt = 5.2
+    """Create a TextWriter whose text fits cleanly inside `draw_rect`, auto-shrinking gently if needed."""
+    min_pt = 6.8
     fs = base_pt
     best_tw: fitz.TextWriter | None = None
-    # Try descending sizes until all lines fit cleanly (usually succeeds on 1st or 2nd try)
-    for _ in range(10):
+    for _ in range(12):
         tw = fitz.TextWriter(page_rect, color=color)
         rem = tw.fill_textbox(draw_rect, text, font=font, fontsize=fs, lineheight=lineheight)
         best_tw = tw
         if not rem:
             return tw
-        next_fs = fs * 0.88
+        next_fs = fs * 0.94
         if next_fs < min_pt:
             if fs > min_pt:
                 fs = min_pt
@@ -253,28 +252,36 @@ def render_translated_pdf(
                     continue
                 shape.draw_rect(draw_rect)
 
-                # 2) Estimate natural font size from line height & paragraph kind
+                # 2) Estimate comfortable readable Chinese font size matching the original English scale
                 line_heights = [max(6.0, lb[3] - lb[1]) for lb in seg_lines]
                 avg_lh = sum(line_heights) / len(line_heights) if line_heights else 12.0
+                ref_lh = avg_lh
+                if len(seg_lines) >= 2:
+                    ys = sorted(lb[1] for lb in seg_lines)
+                    steps = [ys[i + 1] - ys[i] for i in range(len(ys) - 1) if 8.0 <= (ys[i + 1] - ys[i]) <= 26.0]
+                    if steps:
+                        steps.sort()
+                        ref_lh = max(avg_lh, steps[len(steps) // 2] * 0.94)
+
                 if kind == "heading":
-                    base_pt = max(9.5, min(14.5, avg_lh * 0.78))
-                    lh = 1.20
+                    base_pt = max(11.5, min(17.5, ref_lh * 0.98))
+                    lh = 1.18
                     color = (0.04, 0.08, 0.18)
                 elif kind == "caption":
-                    base_pt = max(7.4, min(9.2, avg_lh * 0.70))
-                    lh = 1.22
+                    base_pt = max(9.0, min(11.0, ref_lh * 0.88))
+                    lh = 1.20
                     color = (0.14, 0.18, 0.25)
                 else:
-                    base_pt = max(8.0, min(10.4, avg_lh * 0.72))
-                    lh = 1.26
+                    base_pt = max(10.0, min(12.2, ref_lh * 0.92))
+                    lh = 1.22
                     color = (0.06, 0.09, 0.16)
 
-                # Expand draw_rect vertically by 1.5pt for single-line headings so descenders never clip
+                # Give slight vertical breathing room so single-line headings/short lines keep full readable size
                 fit_rect = fitz.Rect(
                     draw_rect.x0,
-                    draw_rect.y0,
+                    max(pg_rect.y0 + 1.0, draw_rect.y0 - 0.5),
                     draw_rect.x1,
-                    min(pg_rect.y1 - 2.0, draw_rect.y1 + 2.0),
+                    min(pg_rect.y1 - 2.0, draw_rect.y1 + 4.0),
                 )
                 tw = _fit_textwriter(pg_rect, fit_rect, part_txt, font_cjk, base_pt, lh, color)
                 text_writers.append(tw)
