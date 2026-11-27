@@ -1,15 +1,12 @@
 import React from "react";
-import { AnswerItem, EvidenceItem, SelectionTranslationItem } from "../api/client";
+import { AnswerItem, EvidenceItem } from "../api/client";
 import { EvidenceCard } from "./EvidenceCard";
 
 interface AnswerPanelProps {
   answers: AnswerItem[];
-  selectionTranslations: SelectionTranslationItem[];
   paperFileMissing: boolean;
   onJumpToEvidence: (ev: EvidenceItem, triggerEl: HTMLElement) => void;
-  onJumpToPage: (page: number, bboxes: number[][], quote: string, triggerEl: HTMLElement) => void;
   onSaveAnswerAsNote: (answer: AnswerItem) => void;
-  onSaveTranslationAsNote: (tr: SelectionTranslationItem) => void;
   onPickStarterQuestion?: (q: string) => void;
 }
 
@@ -21,15 +18,12 @@ const STARTER_QUESTIONS = [
 
 export function AnswerPanel({
   answers,
-  selectionTranslations,
   paperFileMissing,
   onJumpToEvidence,
-  onJumpToPage,
   onSaveAnswerAsNote,
-  onSaveTranslationAsNote,
   onPickStarterQuestion,
 }: AnswerPanelProps): React.ReactElement {
-  const isEmpty = answers.length === 0 && selectionTranslations.length === 0;
+  const isEmpty = answers.length === 0;
 
   if (isEmpty) {
     return (
@@ -53,7 +47,7 @@ export function AnswerPanel({
             围绕原文的可核验 AI 助手
           </p>
           <p style={{ margin: 0, fontSize: "0.81rem" }}>
-            在左侧 PDF 中划选句子即可一键解释或翻译，也可以直接按“当前章节 / 全文”提问。所有依据均经后端逐字核验并标注页码。
+            在左侧 PDF 中划选句子即可一键 AI 解释或提问，也可以直接按“当前章节 / 全文”提问。所有依据均经后端逐字核验并标注页码。
           </p>
         </div>
 
@@ -80,105 +74,6 @@ export function AnswerPanel({
 
   return (
     <div data-testid="pb-answer-list" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-      {/* Recent selection translation cards (§9.7, T-33, T-61) */}
-      {selectionTranslations.map((tr) => (
-        <article
-          key={tr.id}
-          data-testid="pb-selection-translation-card"
-          style={{
-            border: "1px solid var(--pb-border-light)",
-            borderRadius: "8px",
-            padding: "10px 12px",
-            background: "var(--pb-surface)",
-          }}
-        >
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "6px" }}>
-            <span
-              style={{
-                fontSize: "0.74rem",
-                padding: "2px 6px",
-                borderRadius: "4px",
-                background: "var(--pb-surface-subtle)",
-                fontWeight: 600,
-              }}
-            >
-              {tr.scope_label}
-            </span>
-            <button
-              type="button"
-              onClick={(e) => onJumpToPage(tr.page, [], tr.anchor.quote, e.currentTarget)}
-              style={{
-                minHeight: "24px",
-                padding: "1px 6px",
-                borderRadius: "4px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-accent)",
-                fontSize: "0.74rem",
-                cursor: "pointer",
-              }}
-            >
-              p.{tr.page}
-            </button>
-            <span
-              style={{
-                fontSize: "0.72rem",
-                padding: "1px 6px",
-                borderRadius: "4px",
-                background: "var(--pb-accent)",
-                color: "var(--pb-accent-contrast)",
-              }}
-            >
-              AI 生成 · 选区翻译
-            </span>
-            {tr.demo && (
-              <span
-                style={{
-                  fontSize: "0.72rem",
-                  padding: "1px 6px",
-                  borderRadius: "4px",
-                  border: "1px solid var(--pb-border)",
-                }}
-              >
-                演示模式
-              </span>
-            )}
-          </div>
-
-          <div
-            style={{
-              padding: "8px 10px",
-              borderRadius: "6px",
-              background: "var(--pb-ai-bg)",
-              fontSize: "0.86rem",
-              lineHeight: 1.55,
-              whiteSpace: "pre-wrap",
-            }}
-          >
-            {tr.text}
-          </div>
-
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
-            <button
-              type="button"
-              data-testid={`pb-save-tr-note-${tr.id}`}
-              onClick={() => onSaveTranslationAsNote(tr)}
-              style={{
-                minHeight: "30px",
-                padding: "4px 10px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-text)",
-                fontSize: "0.8rem",
-                cursor: "pointer",
-              }}
-            >
-              保存为笔记
-            </button>
-          </div>
-        </article>
-      ))}
 
       {/* Verified Q&A / Explain answer cards (§6.4, §9.4, §9.7) */}
       {answers.map((ans) => {

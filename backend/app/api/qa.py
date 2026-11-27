@@ -38,6 +38,7 @@ class TranslateRequest(BaseModel):
     paragraph_id: str | None = None
     scope: Literal["paper"] | None = None
     force: bool = False
+    engine: Literal["default", "ai"] = "default"
 
 
 def _serialize_answer(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -221,13 +222,14 @@ async def translate_endpoint(
         if not quote_str:
             raise AppError("VALIDATION", "选区翻译缺少原文引文。", status_code=422)
         t_hash = payload.anchor.get("text_hash") or text_sha256(normalize_text(quote_str))
-        dedupe_key = f"translate:{paper_id}:{t_hash}"
+        dedupe_key = f"translate:{paper_id}:{t_hash}:{payload.engine}"
         job_id = job_manager.submit(
             kind="translate",
             paper_id=paper_id,
             payload={
                 "mode": "selection",
                 "anchor": payload.anchor,
+                "engine": payload.engine,
             },
             dedupe_key=dedupe_key,
         )
@@ -242,6 +244,7 @@ async def translate_endpoint(
                 "mode": "paragraph",
                 "paragraph_id": payload.paragraph_id,
                 "force": True,
+                "engine": payload.engine,
             },
             dedupe_key=dedupe_key,
         )
@@ -256,6 +259,7 @@ async def translate_endpoint(
                 "mode": "chapter",
                 "chapter_id": payload.chapter_id,
                 "force": payload.force,
+                "engine": payload.engine,
             },
             dedupe_key=dedupe_key,
         )
@@ -268,6 +272,7 @@ async def translate_endpoint(
         payload={
             "mode": "paper",
             "force": payload.force,
+            "engine": payload.engine,
         },
         dedupe_key=dedupe_key,
     )

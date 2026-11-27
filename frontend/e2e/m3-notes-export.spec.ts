@@ -58,27 +58,30 @@ test("T-17, T-18, T-19, T-20, T-63: save note from selection, read-only quote, l
   await page.goto("/");
   await expect(page.getByTestId("pb-pdf-page-1")).toBeVisible();
 
-  // Jump to page 5 and select sentence -> save note via SelectionToolbar
+  // Jump to page 5 and select sentence -> mark & save note via consolidated Mark button in SelectionToolbar
   const pageInput = page.getByTestId("pb-page-input");
   await pageInput.fill("5");
   await pageInput.press("Enter");
   await selectSpanOnPage(page, 5, "twelve identical layers");
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
-  await page.getByTestId("pb-selection-toolbar").getByRole("button", { name: "保存" }).click();
+  await page.getByTestId("pb-toolbar-mark-btn").click();
+  await page.getByTestId("pb-mark-submit-btn").click();
 
-  // Newly created note card expands and focuses annotation textarea (§9.8)
+  // Switch to left Notes tab and expand newly created mark/note card (§9.8)
+  await page.getByRole("tab", { name: "笔记" }).click();
   const notesPanel = page.getByTestId("pb-notes-panel");
   await expect(notesPanel).toBeVisible();
-  await expect(page.getByTestId("pb-note-quote-readonly")).toContainText("原文引文，不可编辑");
-  // Quote must NOT be an input/textarea
-  await expect(page.getByTestId("pb-note-quote-readonly").locator("input, textarea")).toHaveCount(0);
 
   const noteCard = notesPanel.locator("article").first();
   const noteId = await noteCard.getAttribute("data-note-id");
   expect(noteId).toBeTruthy();
 
+  await page.getByTestId(`pb-note-toggle-${noteId}`).click();
+  await expect(page.getByTestId("pb-note-quote-readonly")).toContainText("原文引文，不可编辑");
+  // Quote must NOT be an input/textarea
+  await expect(page.getByTestId("pb-note-quote-readonly").locator("input, textarea")).toHaveCount(0);
+
   const annotInput = page.getByTestId(`pb-note-annotation-input-${noteId}`);
-  await expect(annotInput).toBeFocused();
   await annotInput.fill("这是第 5 页编码器核心批注");
   await page.getByTestId(`pb-note-save-${noteId}`).click();
   await expect(page.getByTestId("pb-live-region")).toContainText("批注已保存");

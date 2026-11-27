@@ -21,6 +21,7 @@ import {
   updateGlossaryTermApi,
 } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { TranslateEngine } from "../utils/defaultTranslator";
 
 interface TranslationPanelProps {
   paperId: string;
@@ -30,6 +31,8 @@ interface TranslationPanelProps {
   paperFileMissing: boolean;
   readingOrder: ReadingOrder;
   reparsingPaper: boolean;
+  translateEngine: TranslateEngine;
+  onChangeTranslateEngine: (engine: TranslateEngine) => void;
   onReparsePaper: (order: ReadingOrder) => Promise<void>;
   withCloudConsent: (
     scopeLabel: string,
@@ -55,6 +58,8 @@ export function TranslationPanel({
   paperFileMissing,
   readingOrder,
   reparsingPaper,
+  translateEngine,
+  onChangeTranslateEngine,
   onReparsePaper,
   withCloudConsent,
   onJumpToParagraph,
@@ -172,7 +177,7 @@ export function TranslationPanel({
     try {
       const preview = await getTranslatePreviewApi(paperId, "chapter", chId);
       const dispatch = async () => {
-        const { job_id } = await translateChapterApi(paperId, chId, force);
+        const { job_id } = await translateChapterApi(paperId, chId, force, translateEngine);
         const job = await getJob(job_id);
         setActiveJob(job);
         if (job.status === "succeeded") await refreshTranslations();
@@ -202,7 +207,7 @@ export function TranslationPanel({
   const dispatchPaperTranslate = async (preview: TranslatePreview, force = false) => {
     const dispatch = async () => {
       try {
-        const { job_id } = await translatePaperApi(paperId, force);
+        const { job_id } = await translatePaperApi(paperId, force, translateEngine);
         const job = await getJob(job_id);
         setActiveJob(job);
       } catch (err) {
@@ -222,7 +227,7 @@ export function TranslationPanel({
     setStatusError(null);
     const dispatch = async () => {
       try {
-        const { job_id } = await translateParagraphApi(paperId, item.paragraph_id);
+        const { job_id } = await translateParagraphApi(paperId, item.paragraph_id, translateEngine);
         const job = await getJob(job_id);
         setActiveJob(job);
         if (job.status === "succeeded") await refreshTranslations();
@@ -410,6 +415,31 @@ export function TranslationPanel({
           >
             术语表 ({glossary.length})
           </button>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <label htmlFor="pb-tr-engine-select" style={{ fontSize: "0.78rem", whiteSpace: "nowrap" }}>
+            翻译引擎
+          </label>
+          <select
+            id="pb-tr-engine-select"
+            data-testid="pb-tr-panel-engine-select"
+            value={translateEngine}
+            onChange={(e) => onChangeTranslateEngine(e.target.value as TranslateEngine)}
+            style={{
+              flex: 1,
+              minHeight: "28px",
+              padding: "2px 6px",
+              borderRadius: "5px",
+              border: "1px solid var(--pb-border)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-text)",
+              fontSize: "0.78rem",
+            }}
+          >
+            <option value="default">默认翻译系统（不进入 AI 解析）</option>
+            <option value="ai">AI 模型翻译（结合术语表）</option>
+          </select>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>

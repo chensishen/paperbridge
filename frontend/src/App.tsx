@@ -34,7 +34,6 @@ import {
   ScopesResponse,
   SearchHit,
   searchPaperApi,
-  SelectionTranslationItem,
   translateSelectionApi,
 } from "./api/client";
 import { AnswerPanel } from "./components/AnswerPanel";
@@ -52,11 +51,17 @@ import {
   ScopeSelector,
   ScopeType,
 } from "./components/ScopeSelector";
-import { SelectionToolbar } from "./components/SelectionToolbar";
+import { InlineTranslationResult, SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TranslationPanel } from "./components/TranslationPanel";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
+import {
+  readTranslateEngine,
+  saveTranslateEngine,
+  TranslateEngine,
+  tryBrowserNativeTranslate,
+} from "./utils/defaultTranslator";
 import { SelectionUnit, snapDomSelectionToQuote } from "./utils/selectionSnap";
 
 interface CurrentPaperResponse {
@@ -110,11 +115,16 @@ export function App(): React.ReactElement {
   const [paragraphs, setParagraphs] = useState<ParagraphItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [answers, setAnswers] = useState<AnswerItem[]>([]);
-  const [selectionTranslations, setSelectionTranslations] = useState<SelectionTranslationItem[]>(
-    []
-  );
   const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>([]);
   const [assistantUnseen, setAssistantUnseen] = useState<"none" | "new" | "failed">("none");
+  const [translateEngine, setTranslateEngine] = useState<TranslateEngine>(() =>
+    readTranslateEngine()
+  );
+
+  const handleChangeTranslateEngine = useCallback((next: TranslateEngine) => {
+    setTranslateEngine(next);
+    saveTranslateEngine(next);
+  }, []);
 
   const [papersList, setPapersList] = useState<PaperSummary[]>([]);
   const [providerSettings, setProviderSettings] = useState<ProviderSettings | null>(null);
@@ -257,7 +267,6 @@ export function App(): React.ReactElement {
           setParagraphs([]);
           setNotes([]);
           setAnswers([]);
-          setSelectionTranslations([]);
           setTrackedJobs([]);
           setInitialSession(null);
           return;
@@ -284,7 +293,6 @@ export function App(): React.ReactElement {
           setInitialSession(cur.reading_session ?? null);
           if (!isSamePaper) {
             resetForNewPaper();
-            setSelectionTranslations([]);
             setTrackedJobs([]);
             setActiveAnchorForAsk(null);
           }
@@ -475,23 +483,8 @@ export function App(): React.ReactElement {
               if (useAppStore.getState().rightCollapsed) {
                 setAssistantUnseen("new");
               }
-            } else if (fresh.kind === "translate" && fresh.result) {
-              const res = fresh.result;
-              const trItem: SelectionTranslationItem = {
-                id: fresh.id,
-                text: String(res.text ?? ""),
-                demo: Boolean(res.demo),
-                provider: String(res.provider ?? "mock"),
-                scope_label: String(res.scope_label ?? ""),
-                page: Number(res.page ?? 1),
-                anchor: res.anchor as AnchorObject,
-              };
-              setSelectionTranslations((prev) => [trItem, ...prev.filter((x) => x.id !== trItem.id)]);
+            } else {
               setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
-              announce("选区翻译已完成");
-              if (useAppStore.getState().rightCollapsed) {
-                setAssistantUnseen("new");
-              }
             }
           } else if (fresh.status === "failed") {
             announce(`任务失败：${fresh.error?.message ?? "未知错误"}`);
@@ -663,31 +656,55 @@ export function App(): React.ReactElement {
     );
   };
 
-  const handleTranslateAnchor = async (anchor: AnchorObject) => {
-    if (!currentPaper) return;
-    const scopeLabel = `选中文本 · 第 ${anchor.page} 页`;
-    const dispatchTr = async () => {
-      try {
-        const { job_id } = await translateSelectionApi(currentPaper.id, anchor);
-        registerTrackedJob(job_id, "translate", {
-          question: "翻译所选文本",
-          scopeType: "selection",
-          scopeLabel,
-          anchor,
-          language: "zh",
-        });
-      } catch (err) {
-        setInlineNavError(err instanceof Error ? err.message : "提交翻译失败，请重试。");
+  const handleQuickTranslateSelection = useCallback(
+    async (
+      anchor: AnchorObject,
+      engine: TranslateEngine
+    ): Promise<InlineTranslationResult> => {
+      if (!currentPaper) {
+        throw new Error("当前未打开论文");
       }
-    };
-    await withCloudConsent(
-      scopeLabel,
-      anchor.paragraph_ids.length || 1,
-      anchor.quote.length,
-      dispatchTr,
-      dispatchTr
-    );
-  };
+
+      // 1) When using the default translation system in live mode, try browser native Translator API first
+      if (engine === "default" && providerSettings?.name !== "mock") {
+        const nativeZh = await tryBrowserNativeTranslate(anchor.quote);
+        if (nativeZh) {
+          announce("选区翻译已完成");
+          return {
+            text: nativeZh,
+            demo: false,
+            provider: "browser_native",
+            engine: "default",
+          };
+        }
+      }
+
+      // 2) Run backend selection translation and return result directly inside the dropdown (never enters AI Q&A panel!)
+      const { job_id } = await translateSelectionApi(currentPaper.id, anchor, engine);
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const job = await getJob(job_id);
+        if (job.status === "succeeded" && job.result) {
+          const res = job.result;
+          announce("选区翻译已完成");
+          return {
+            text: String(res.text ?? ""),
+            demo: Boolean(res.demo),
+            provider: String(res.provider ?? (engine === "default" ? "default_mt" : "ai")),
+            engine: res.engine === "ai" ? "ai" : "default",
+          };
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error?.message ?? "翻译失败，请重试。");
+        }
+        if (job.status === "cancelled" || job.status === "superseded") {
+          throw new Error("翻译任务已取消。");
+        }
+        await new Promise((r) => window.setTimeout(r, 180));
+      }
+      throw new Error("翻译超时，请重试。");
+    },
+    [currentPaper, providerSettings?.name, announce]
+  );
 
   const handleReturnToOriginalPosition = useCallback(() => {
     if (!returnPosition || !readerRef.current) return;
@@ -897,35 +914,6 @@ export function App(): React.ReactElement {
     }
   };
 
-  const handleSaveTranslationAsNote = async (tr: SelectionTranslationItem) => {
-    if (!currentPaper) return;
-    try {
-      const created = await createNoteApi(currentPaper.id, {
-        anchor: tr.anchor,
-        assist_text: tr.text,
-        assist_kind: "translation",
-        assist_meta: {
-          scope_type: "selection",
-          scope_label: tr.scope_label,
-          language: "zh",
-          provider: tr.provider,
-          demo: tr.demo,
-        },
-        annotation: "",
-      });
-      const updatedList = await listNotesApi(currentPaper.id);
-      setNotes(updatedList);
-      setLeftCollapsed(false);
-      setLeftTab("notes");
-      announce("已将选区译文保存为笔记");
-      window.setTimeout(() => {
-        notesControllerRef.current?.expandAndFocusNote(created.id);
-      }, 40);
-    } catch {
-      setInlineNavError("保存译文笔记失败，请重试。");
-    }
-  };
-
   // Global keyboard shortcuts (§9.5, R29, T-74)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1045,7 +1033,7 @@ export function App(): React.ReactElement {
     await loadPaperData(info.fileRestored);
   };
 
-  const handleToolbarAction = async (action: "explain" | "ask" | "translate" | "save") => {
+  const handleToolbarAction = async (action: "explain" | "ask") => {
     if (!selection?.anchor || !currentPaper) return;
     const anchor = selection.anchor;
     const matchedParas = paragraphs.filter((p) => anchor.paragraph_ids.includes(p.id));
@@ -1063,24 +1051,6 @@ export function App(): React.ReactElement {
       setRightCollapsed(false);
       setRightTab("qa");
       await handleExplainAnchor(anchor);
-    } else if (action === "translate") {
-      setRightCollapsed(false);
-      setRightTab("qa");
-      await handleTranslateAnchor(anchor);
-    } else if (action === "save") {
-      try {
-        const created = await createNoteApi(currentPaper.id, { anchor, annotation: "" });
-        const updatedList = await listNotesApi(currentPaper.id);
-        setNotes(updatedList);
-        setLeftCollapsed(false);
-        setLeftTab("notes");
-        announce("已保存为新笔记");
-        window.setTimeout(() => {
-          notesControllerRef.current?.expandAndFocusNote(created.id);
-        }, 40);
-      } catch {
-        setInlineNavError("保存笔记失败，请重试。");
-      }
     }
   };
 
@@ -1721,24 +1691,43 @@ export function App(): React.ReactElement {
       {selection && currentPaper && (
         <SelectionToolbar
           selection={selection}
+          translateEngine={translateEngine}
+          onChangeTranslateEngine={handleChangeTranslateEngine}
           onAction={(act) => void handleToolbarAction(act)}
-          onCreateMark={async (annotation) => {
+          onTranslateInline={handleQuickTranslateSelection}
+          onCreateMark={async (annotation, inlineTr) => {
             if (!selection.anchor) return;
             const anchor = selection.anchor;
             try {
               const created = await createNoteApi(currentPaper.id, {
                 anchor,
                 annotation,
+                ...(inlineTr
+                  ? {
+                      assist_text: inlineTr.text,
+                      assist_kind: "translation" as const,
+                      assist_meta: {
+                        scope_type: "selection",
+                        scope_label: `选中文本 · 第 ${anchor.page} 页`,
+                        language: "zh",
+                        provider: inlineTr.provider,
+                        demo: inlineTr.demo,
+                      },
+                    }
+                  : {}),
               });
-              setNotes((prev) =>
-                [...prev, created].sort(
-                  (a, b) => a.page - b.page || a.created_at.localeCompare(b.created_at)
-                )
-              );
+              const updatedList = await listNotesApi(currentPaper.id);
+              setNotes(updatedList);
               setSelection(null);
               setPinnedSelection(null);
               window.getSelection()?.removeAllRanges();
-              announce("已标记并高亮所选原文，点击高亮可查看标记");
+              announce("已标记并保存到笔记，点击高亮可查看");
+              // If user already had the left Notes tab open, smoothly focus the newly created mark there too
+              if (!useAppStore.getState().leftCollapsed && useAppStore.getState().leftTab === "notes") {
+                window.setTimeout(() => {
+                  notesControllerRef.current?.expandAndFocusNote(created.id);
+                }, 40);
+              }
             } catch {
               setInlineNavError("创建标记失败，请重试。");
             }
@@ -2017,19 +2006,9 @@ export function App(): React.ReactElement {
 
                 <AnswerPanel
                   answers={answers}
-                  selectionTranslations={selectionTranslations}
                   paperFileMissing={currentPaper.file_missing}
                   onJumpToEvidence={handleJumpToEvidence}
-                  onJumpToPage={(pg, bboxes, quote, triggerEl) => {
-                    runWithDraftGuard(() => {
-                      recordReturnPositionIfEmpty(triggerEl);
-                      setActiveHighlight({ page: pg, bboxes, quote });
-                      setPageInput(String(pg));
-                      readerRef.current?.jumpToPosition(pg, 0);
-                    });
-                  }}
                   onSaveAnswerAsNote={(ans) => void handleSaveAnswerAsNote(ans)}
-                  onSaveTranslationAsNote={(tr) => void handleSaveTranslationAsNote(tr)}
                   onPickStarterQuestion={(q) => {
                     setAskDraft(q);
                     askInputRef.current?.focus();
@@ -2046,6 +2025,8 @@ export function App(): React.ReactElement {
                   paperFileMissing={currentPaper.file_missing}
                   readingOrder={readingOrder}
                   reparsingPaper={reparsingPaper}
+                  translateEngine={translateEngine}
+                  onChangeTranslateEngine={handleChangeTranslateEngine}
                   onReparsePaper={handleReparsePaper}
                   withCloudConsent={withCloudConsent}
                   onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {

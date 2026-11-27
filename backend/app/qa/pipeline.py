@@ -192,7 +192,7 @@ async def run_qa_job(ctx: JobContext, db: Database, settings: Settings) -> dict[
 async def run_selection_translate_job(
     ctx: JobContext, db: Database, settings: Settings
 ) -> dict[str, Any]:
-    """Execute a selection-level translate job (result stored only in job.result_json, §4 & §8.1)."""
+    """Execute a selection-level translate job (supports default MT system or AI model)."""
     ctx.check_cancelled()
     paper_id = ctx.paper_id
     assert paper_id is not None
@@ -200,11 +200,30 @@ async def run_selection_translate_job(
     anchor = ctx.payload["anchor"]
     quote_text = str(anchor.get("quote") or "")
     page_num = int(anchor.get("page") or 1)
+    engine = str(ctx.payload.get("engine") or "default")
+
+    ctx.set_progress("generating", "正在翻译所选文本")
+
+    # Default translation system: try fast non-AI machine translation first (disabled in mock / test_hooks mode)
+    if engine == "default" and settings.provider != "mock" and not settings.test_hooks:
+        from app.qa.default_mt import translate_with_default_system
+
+        mt_text = await translate_with_default_system(quote_text)
+        ctx.check_cancelled()
+        if mt_text:
+            return {
+                "text": mt_text,
+                "demo": False,
+                "provider": "default_mt",
+                "engine": "default",
+                "scope_label": f"选中文本 · 第 {page_num} 页",
+                "page": page_num,
+                "anchor": anchor,
+            }
 
     adapter = ensure_adapter_and_consent(db, settings)
     glossary = _load_paper_glossary(db, paper_id)
 
-    ctx.set_progress("generating", "正在翻译所选文本")
     ctx.mark_provider_call(adapter.name, adapter.is_cloud)
     translated = await adapter.translate(quote_text, glossary)
     ctx.check_cancelled()
@@ -213,6 +232,7 @@ async def run_selection_translate_job(
         "text": translated,
         "demo": adapter.name == "mock",
         "provider": adapter.name,
+        "engine": "ai" if engine == "ai" else "default",
         "scope_label": f"选中文本 · 第 {page_num} 页",
         "page": page_num,
         "anchor": anchor,

@@ -255,7 +255,7 @@ export function NotesPanel({
 
       {notes.length === 0 ? (
         <p data-testid="pb-notes-empty" style={{ color: "var(--pb-text-muted)", fontSize: "0.84rem", margin: "4px 0" }}>
-          暂无笔记。选中论文原文后可点击工具条中的“保存”创建笔记。
+          暂无笔记。选中论文原文后可点击下拉工具条中的“标记”创建高亮与笔记。
         </p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>

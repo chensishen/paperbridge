@@ -106,6 +106,7 @@ async def run_batch_translate_job(
     chapter_id = ctx.payload.get("chapter_id")
     paragraph_id = ctx.payload.get("paragraph_id")
     force = bool(ctx.payload.get("force", False))
+    engine = str(ctx.payload.get("engine") or "default")
 
     # Secondary backend consent & provider check
     adapter = ensure_adapter_and_consent(db, settings)
@@ -192,8 +193,19 @@ async def run_batch_translate_job(
                 )
                 continue
 
-            ctx.mark_provider_call(adapter.name, adapter.is_cloud)
-            zh_text = await adapter.translate(str(row["text"]), glossary)
+            zh_text: str | None = None
+            used_provider = adapter.name
+            used_model = adapter.model
+            if engine == "default" and settings.provider != "mock" and not settings.test_hooks:
+                from app.qa.default_mt import translate_with_default_system
+
+                zh_text = await translate_with_default_system(str(row["text"]))
+                if zh_text:
+                    used_provider = "default_mt"
+                    used_model = "default_mt"
+            if not zh_text:
+                ctx.mark_provider_call(adapter.name, adapter.is_cloud)
+                zh_text = await adapter.translate(str(row["text"]), glossary)
 
             if ctx.is_cancelled():
                 _record_cancelled_preserved(
@@ -245,11 +257,12 @@ async def run_batch_translate_job(
                         warning_str,
                         json.dumps(term_issues, ensure_ascii=False),
                         adapter.name,
-                        adapter.model,
+                        used_model,
                         ctx.job_id,
                         ts,
                     ),
                 )
+            _ = used_provider
 
             existing_pids.add(pid)
             translated_now += 1

@@ -77,9 +77,11 @@ test("Clean paper (zero unsolicited badges), smart word/sentence/paragraph selec
   await selectPartialTextOnPage(page, 5, "twelve identical");
   await expect(page.getByTestId("pb-selection-toolbar")).toBeVisible();
   await expect(page.getByTestId("pb-selection-preview-text")).toHaveText("“twelve identical”");
-  // Selection toolbar is docked cleanly at the top (below header), NOT floating over the PDF!
+  // Selection toolbar is a floating dropdown positioned directly below the selected text, with Mark consolidated (no duplicate Save)!
+  await expect(page.getByTestId("pb-selection-toolbar").getByRole("button", { name: "保存" })).toHaveCount(0);
   const tbBox = await page.getByTestId("pb-selection-toolbar").boundingBox();
-  expect((tbBox?.y ?? 999)).toBeLessThan(120);
+  expect((tbBox?.y ?? 0)).toBeGreaterThan(80);
+  expect((tbBox?.width ?? 999)).toBeLessThan(500);
 
   // 2b. Double-click triggers smart word/sentence/paragraph snapping ("identic" -> "identical")!
   const page5 = page.getByTestId("pb-pdf-page-5");

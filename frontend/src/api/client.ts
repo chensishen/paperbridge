@@ -505,12 +505,13 @@ export async function explainSelectionApi(
 
 export async function translateSelectionApi(
   paperId: string,
-  anchor: AnchorObject
+  anchor: AnchorObject,
+  engine: "default" | "ai" = "default"
 ): Promise<{ job_id: string }> {
   return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ anchor }),
+    body: JSON.stringify({ anchor, engine }),
   });
 }
 
@@ -610,33 +611,36 @@ export async function getTranslatePreviewApi(
 export async function translateChapterApi(
   paperId: string,
   chapterId: string,
-  force = false
+  force = false,
+  engine: "default" | "ai" = "default"
 ): Promise<{ job_id: string }> {
   return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chapter_id: chapterId, force }),
+    body: JSON.stringify({ chapter_id: chapterId, force, engine }),
   });
 }
 
 export async function translatePaperApi(
   paperId: string,
-  force = false
+  force = false,
+  engine: "default" | "ai" = "default"
 ): Promise<{ job_id: string }> {
   return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope: "paper", force }),
+    body: JSON.stringify({ scope: "paper", force, engine }),
   });
 }
 
 export async function translateParagraphApi(
   paperId: string,
-  paragraphId: string
+  paragraphId: string,
+  engine: "default" | "ai" = "default"
 ): Promise<{ job_id: string }> {
   return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paragraph_id: paragraphId, force: true }),
+    body: JSON.stringify({ paragraph_id: paragraphId, force: true, engine }),
   });
 }
