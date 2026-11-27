@@ -61,6 +61,8 @@ export interface ReaderHandle {
   applyZoom: (target: number | "fit") => void;
   getEffectiveScale: () => number;
   getPageHeight: () => number;
+  getScrollTop: () => number;
+  syncScrollTop: (scrollTop: number) => void;
 }
 
 interface ReaderProps {
@@ -69,6 +71,8 @@ interface ReaderProps {
   paragraphs: ParagraphItem[];
   notes: NoteItem[];
   chapterScopeIds?: Set<string> | null;
+  onSyncScrollTop?: (scrollTop: number) => void;
+  onEffectiveScaleChange?: (scale: number) => void;
   onClickMark: (note: NoteItem, rect: { top: number; left: number; bottom: number }) => void;
   onDismissMark: () => void;
   onOpenImport: () => void;
@@ -690,6 +694,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     paragraphs,
     notes,
     chapterScopeIds,
+    onSyncScrollTop,
+    onEffectiveScaleChange,
     onClickMark,
     onDismissMark,
     onOpenImport,
@@ -779,6 +785,10 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     }
     return scale;
   }, [scaleMode, containerWidth, pageDims.width, scale]);
+
+  useEffect(() => {
+    onEffectiveScaleChange?.(effectiveScale);
+  }, [effectiveScale, onEffectiveScaleChange]);
 
   const pageHeightPx = Math.round(pageDims.height * effectiveScale);
   const pageStridePx = pageHeightPx + PAGE_GAP;
@@ -1086,6 +1096,19 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     ]
   );
 
+  const externalScrollSyncRef = useRef<boolean>(false);
+
+  const syncScrollTop = useCallback((nextScrollTop: number) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (Math.abs(el.scrollTop - nextScrollTop) < 1) return;
+    externalScrollSyncRef.current = true;
+    el.scrollTop = nextScrollTop;
+    window.requestAnimationFrame(() => {
+      externalScrollSyncRef.current = false;
+    });
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -1093,13 +1116,19 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       applyZoom,
       getEffectiveScale: () => effectiveScale,
       getPageHeight: () => pageDims.height || DEFAULT_PAGE_H,
+      getScrollTop: () => scrollContainerRef.current?.scrollTop ?? 0,
+      syncScrollTop,
     }),
-    [jumpToPosition, applyZoom, effectiveScale, pageDims.height]
+    [jumpToPosition, applyZoom, effectiveScale, pageDims.height, syncScrollTop]
   );
 
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el || pageStridePx <= 0) return;
+
+    if (!externalScrollSyncRef.current && onSyncScrollTop) {
+      onSyncScrollTop(el.scrollTop);
+    }
 
     const topRel = Math.max(0, el.scrollTop - 16);
     const pageIdx = Math.min(
@@ -1131,6 +1160,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     setViewportPosition,
     scheduleReadingSessionSave,
     clearReturnPosition,
+    onSyncScrollTop,
   ]);
 
   // Group paragraphs and user marks by EVERY page covered by their bboxes (supports cross-page continuations)
@@ -1721,6 +1751,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       onKeyDown={handleReaderKeyDown}
       style={{
         flex: 1,
+        minWidth: 0,
         minHeight: 0,
         overflow: "auto",
         padding: "16px 12px 48px",

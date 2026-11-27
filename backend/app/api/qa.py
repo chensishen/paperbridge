@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
-from app.db import Database
+from app.clock import now
+from app.db import Database, new_id
 from app.errors import AppError
 from app.models.mock import get_adapter
 from app.pdf.normalize import normalize_text, text_sha256
+from app.pdf.translated_pdf import render_translated_pdf
 from app.qa.scope import get_chapter_subtree_ids, resolve_scope_paragraphs
+from app.qa.translator import check_terminology_and_quality
 
 router = APIRouter(prefix="/api", tags=["qa"])
 
@@ -39,6 +44,10 @@ class TranslateRequest(BaseModel):
     scope: Literal["paper"] | None = None
     force: bool = False
     engine: Literal["default", "ai"] = "default"
+
+
+class UpdateTranslationRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
 
 
 def _serialize_answer(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -433,6 +442,169 @@ async def get_translate_preview(
         "confirm_chars": settings.confirm_chars,
         "needs_extra_confirm": bool(is_cloud and char_count > settings.confirm_chars),
     }
+
+
+@router.patch("/papers/{paper_id}/translations/{paragraph_id}")
+async def update_paragraph_translation(
+    paper_id: str,
+    paragraph_id: str,
+    payload: UpdateTranslationRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Save user-edited Chinese translation for a paragraph and re-check terminology consistency."""
+    db: Database = request.app.state.db
+    settings = request.app.state.settings
+    try:
+        active_provider = get_adapter(settings).name
+    except AppError:
+        active_provider = settings.provider
+
+    new_text = payload.text.strip()
+    if not new_text:
+        raise AppError("VALIDATION", "译文内容不能为空。", status_code=422)
+
+    with db.read_conn() as conn:
+        para = conn.execute(
+            "SELECT * FROM paragraphs WHERE id = ? AND paper_id = ?",
+            (paragraph_id, paper_id),
+        ).fetchone()
+        if not para:
+            raise AppError("PARAGRAPH_NOT_FOUND", "未找到指定的段落。", status_code=404)
+        glossary_rows = conn.execute(
+            "SELECT term_en, term_zh FROM glossary_terms WHERE paper_id = ? ORDER BY created_at ASC",
+            (paper_id,),
+        ).fetchall()
+        glossary = [(r["term_en"], r["term_zh"]) for r in glossary_rows]
+
+    status, warning_str, term_issues = check_terminology_and_quality(
+        source_text=str(para["text"]),
+        translated_text=new_text,
+        glossary=glossary,
+        has_formula=bool(para["has_formula"]),
+    )
+    ts = now()
+    tr_id = new_id()
+    with db.write_tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO translations(
+              id, paper_id, paragraph_id, target, text, status, warning, term_issues,
+              provider, model, job_id, created_at
+            ) VALUES (?, ?, ?, 'zh', ?, ?, ?, ?, ?, 'user_edited', NULL, ?)
+            ON CONFLICT(paragraph_id, target, provider) DO UPDATE SET
+              text = excluded.text,
+              status = excluded.status,
+              warning = excluded.warning,
+              term_issues = excluded.term_issues,
+              model = 'user_edited',
+              created_at = excluded.created_at
+            """,
+            (
+                tr_id,
+                paper_id,
+                paragraph_id,
+                new_text,
+                status,
+                warning_str,
+                json.dumps(term_issues, ensure_ascii=False),
+                active_provider,
+                ts,
+            ),
+        )
+        saved = conn.execute(
+            """
+            SELECT * FROM translations
+             WHERE paper_id = ? AND paragraph_id = ? AND target = 'zh' AND provider = ?
+            """,
+            (paper_id, paragraph_id, active_provider),
+        ).fetchone()
+        assert saved is not None
+
+    return {
+        "translation": {
+            "id": saved["id"],
+            "text": saved["text"],
+            "status": saved["status"],
+            "warning": saved["warning"],
+            "term_issues": json.loads(saved["term_issues"] or "[]"),
+            "provider": saved["provider"],
+            "model": saved["model"],
+            "created_at": saved["created_at"],
+        }
+    }
+
+
+@router.get("/papers/{paper_id}/translated-pdf")
+async def get_translated_pdf(
+    paper_id: str,
+    request: Request,
+    download: int = 0,
+) -> Response:
+    """Generate and serve a Chinese-replaced PDF overlaying all translated paragraphs onto original layout."""
+    db: Database = request.app.state.db
+    settings = request.app.state.settings
+    try:
+        active_provider = get_adapter(settings).name
+    except AppError:
+        active_provider = settings.provider
+
+    with db.read_conn() as conn:
+        paper = conn.execute(
+            "SELECT id, title FROM papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        if not paper:
+            raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
+
+        para_rows = conn.execute(
+            "SELECT id, page, kind, bboxes FROM paragraphs WHERE paper_id = ? AND kind != 'reference' ORDER BY ord ASC",
+            (paper_id,),
+        ).fetchall()
+        tr_rows = conn.execute(
+            "SELECT paragraph_id, provider, text FROM translations WHERE paper_id = ? AND target = 'zh' ORDER BY rowid DESC",
+            (paper_id,),
+        ).fetchall()
+
+    orig_path = settings.papers_dir / paper_id / "original.pdf"
+    if not orig_path.is_file():
+        raise AppError(
+            "PAPER_FILE_MISSING",
+            "原始 PDF 文件已丢失，无法生成译文 PDF。",
+            status_code=409,
+        )
+
+    tr_by_pid: dict[str, sqlite3.Row] = {}
+    for tr in tr_rows:
+        pid = tr["paragraph_id"]
+        if pid not in tr_by_pid or tr["provider"] == active_provider:
+            if pid not in tr_by_pid or tr_by_pid[pid]["provider"] != active_provider:
+                tr_by_pid[pid] = tr
+
+    translated_paras: list[dict[str, Any]] = []
+    for p in para_rows:
+        tr = tr_by_pid.get(p["id"])
+        if not tr or not str(tr["text"] or "").strip():
+            continue
+        translated_paras.append(
+            {
+                "page": int(p["page"]),
+                "kind": str(p["kind"]),
+                "bboxes": json.loads(p["bboxes"]),
+                "translation_text": str(tr["text"]),
+            }
+        )
+
+    pdf_bytes = await asyncio.to_thread(render_translated_pdf, orig_path, translated_paras)
+    safe_title = str(paper["title"] or "translated").strip().replace("/", "_")[:60]
+    encoded_name = quote(f"{safe_title}-中文译文.pdf")
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_name}",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/papers/{paper_id}/answers")

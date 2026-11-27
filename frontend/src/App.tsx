@@ -54,7 +54,7 @@ import {
 import { InlineTranslationResult, SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
-import { TranslationPanel } from "./components/TranslationPanel";
+import { TranslatedPdfPane, TranslatedPdfPaneHandle } from "./components/TranslatedPdfPane";
 import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
 import {
   readTranslateEngine,
@@ -98,11 +98,23 @@ function saveAiPrefs(level: ExplainLevel, language: AnswerLanguage): void {
 
 export function App(): React.ReactElement {
   const readerRef = useRef<ReaderHandle | null>(null);
+  const translatedPdfRef = useRef<TranslatedPdfPaneHandle | null>(null);
   const pageInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const askInputRef = useRef<HTMLTextAreaElement | null>(null);
   const notesControllerRef = useRef<NotesController | null>(null);
   const pollFailCountsRef = useRef<Record<string, number>>({});
+
+  const [showTranslatedPdf, setShowTranslatedPdf] = useState(false);
+  const [readerEffectiveScale, setReaderEffectiveScale] = useState(1.0);
+
+  const handleSyncTranslatedScroll = useCallback((top: number) => {
+    translatedPdfRef.current?.syncScrollTop(top);
+  }, []);
+  const handleSyncReaderScroll = useCallback((top: number) => {
+    readerRef.current?.syncScrollTop(top);
+  }, []);
+  const getReaderScrollTop = useCallback(() => readerRef.current?.getScrollTop() ?? 0, []);
 
   const initPrefs = useMemo(() => readInitialAiPrefs(), []);
   const [explainLevel, setExplainLevel] = useState<ExplainLevel>(initPrefs.level);
@@ -160,7 +172,6 @@ export function App(): React.ReactElement {
     breakpoint,
     leftCollapsed,
     rightCollapsed,
-    rightTab,
     singleKeyEnabled,
     doubleClickUnit,
     backendOffline,
@@ -181,7 +192,6 @@ export function App(): React.ReactElement {
     setLeftCollapsed,
     setRightCollapsed,
     setLeftTab,
-    setRightTab,
     setSingleKeyEnabled,
     setDoubleClickUnit,
     setBackendOffline,
@@ -274,6 +284,7 @@ export function App(): React.ReactElement {
           setTrackedJobs([]);
           setSelectedTocChapterId(null);
           setTocFramedChapterId(null);
+          setShowTranslatedPdf(false);
           setInitialSession(null);
           return;
         }
@@ -1125,7 +1136,6 @@ export function App(): React.ReactElement {
         if (e.code === "KeyQ" || e.key === "q" || e.key === "Q") {
           e.preventDefault();
           setRightCollapsed(false);
-          setRightTab("qa");
           window.setTimeout(() => askInputRef.current?.focus(), 20);
           return;
         }
@@ -1161,7 +1171,6 @@ export function App(): React.ReactElement {
     toggleRightCollapsed,
     setLeftTab,
     setRightCollapsed,
-    setRightTab,
     runWithDraftGuard,
     handleReturnToOriginalPosition,
   ]);
@@ -1194,11 +1203,9 @@ export function App(): React.ReactElement {
     if (action === "ask") {
       setSelectedScope("selection");
       setRightCollapsed(false);
-      setRightTab("qa");
       window.setTimeout(() => askInputRef.current?.focus(), 20);
     } else if (action === "explain") {
       setRightCollapsed(false);
-      setRightTab("qa");
       await handleExplainAnchor(anchor);
     }
   };
@@ -1283,15 +1290,15 @@ export function App(): React.ReactElement {
           alignItems: "center",
           justifyContent: "space-between",
           flexWrap: "wrap",
-          gap: "6px 10px",
-          padding: "6px 12px",
+          gap: "5px 6px",
+          padding: "5px 10px",
           borderBottom: "1px solid var(--pb-border-light)",
           background: "var(--pb-surface)",
           flexShrink: 0,
           zIndex: 80,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flexWrap: "wrap" }}>
           {currentPaper && (
             <button
               type="button"
@@ -1325,7 +1332,7 @@ export function App(): React.ReactElement {
                 aria-label={`当前论文：${currentPaper.title}，点击切换论文列表`}
                 onClick={() => setShowPapersMenu((v) => !v)}
                 style={{
-                  maxWidth: breakpoint === "narrow" ? "140px" : "180px",
+                  maxWidth: breakpoint === "narrow" ? "120px" : "136px",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
@@ -1418,7 +1425,7 @@ export function App(): React.ReactElement {
         </div>
 
         {currentPaper && (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <form onSubmit={handlePageJumpSubmit} className="pb-control-group" style={{ padding: "2px 8px 2px 3px", gap: "5px" }}>
               <label htmlFor="pb-page-input" className="pb-sr-only">
                 页码跳转
@@ -1670,7 +1677,7 @@ export function App(): React.ReactElement {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{
-                  width: breakpoint === "narrow" ? "110px" : "125px",
+                  width: breakpoint === "narrow" ? "96px" : "100px",
                   minHeight: "28px",
                   padding: "2px 8px",
                   borderRadius: "6px",
@@ -1762,6 +1769,9 @@ export function App(): React.ReactElement {
                   : "var(--pb-warn)",
                 fontWeight: 600,
                 whiteSpace: "nowrap",
+                maxWidth: "96px",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
               }}
             >
               {!providerSettings.configured
@@ -1777,17 +1787,51 @@ export function App(): React.ReactElement {
             onClick={() => setShowSettingsModal(true)}
             style={{
               minHeight: "32px",
-              padding: "4px 11px",
+              padding: "4px 10px",
               borderRadius: "7px",
               border: "1px solid var(--pb-border-light)",
               background: "var(--pb-surface)",
               color: "var(--pb-text)",
               fontWeight: 500,
               cursor: "pointer",
+              whiteSpace: "nowrap",
             }}
           >
             设置
           </button>
+
+          {currentPaper && (
+            <button
+              type="button"
+              data-testid="pb-toggle-translated-pdf-btn"
+              aria-expanded={showTranslatedPdf}
+              aria-label={showTranslatedPdf ? "关闭对照译文 PDF" : "打开对照译文 PDF"}
+              onClick={() => {
+                setShowTranslatedPdf((prev) => {
+                  const next = !prev;
+                  if (next && breakpoint !== "narrow") {
+                    setRightCollapsed(true);
+                  }
+                  return next;
+                });
+              }}
+              style={{
+                minHeight: "30px",
+                padding: "4px 9px",
+                borderRadius: "5px",
+                border: showTranslatedPdf
+                  ? "1px solid var(--pb-accent)"
+                  : "1px solid var(--pb-border-light)",
+                background: showTranslatedPdf ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+                color: showTranslatedPdf ? "var(--pb-accent)" : "var(--pb-text)",
+                fontWeight: showTranslatedPdf ? 600 : 500,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              译文 PDF
+            </button>
+          )}
 
           {currentPaper && (
             <button
@@ -1990,7 +2034,7 @@ export function App(): React.ReactElement {
             />
           </div>
 
-          {/* Center Column */}
+          {/* Center Column: Original PDF (+ optional side-by-side Translated Chinese PDF) */}
           <main
             aria-label="主阅读区域"
             data-testid="pb-center-column"
@@ -2000,7 +2044,7 @@ export function App(): React.ReactElement {
               minHeight: 0,
               height: "100%",
               display: "flex",
-              flexDirection: "column",
+              flexDirection: "row",
               overflow: "hidden",
             }}
           >
@@ -2011,6 +2055,8 @@ export function App(): React.ReactElement {
               paragraphs={paragraphs}
               notes={notes}
               chapterScopeIds={chapterScopeIds}
+              onSyncScrollTop={handleSyncTranslatedScroll}
+              onEffectiveScaleChange={setReaderEffectiveScale}
               onClickMark={(note, rect) => {
                 setSelection(null);
                 setActiveMarkPopover({ noteId: note.id, rect });
@@ -2020,6 +2066,37 @@ export function App(): React.ReactElement {
               onNetworkError={() => setBackendOffline(true)}
               onNetworkRecovered={() => setBackendOffline(false)}
             />
+
+            {showTranslatedPdf && (
+              <TranslatedPdfPane
+                ref={translatedPdfRef}
+                paper={currentPaper}
+                chapters={chapters}
+                activeChapterId={qaChapter?.id ?? activeChapter?.id ?? null}
+                paragraphs={paragraphs}
+                currentPage={currentPage}
+                scale={readerEffectiveScale}
+                providerSettings={providerSettings}
+                readingOrder={readingOrder}
+                reparsingPaper={reparsingPaper}
+                translateEngine={translateEngine}
+                onChangeTranslateEngine={handleChangeTranslateEngine}
+                onReparsePaper={handleReparsePaper}
+                withCloudConsent={withCloudConsent}
+                onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {
+                  runWithDraftGuard(() => {
+                    recordReturnPositionIfEmpty(triggerEl);
+                    setActiveHighlight({ page: pg, bboxes, quote });
+                    setPageInput(String(pg));
+                    readerRef.current?.jumpToPosition(pg, 0);
+                  });
+                }}
+                onSyncScrollTop={handleSyncReaderScroll}
+                getLeaderScrollTop={getReaderScrollTop}
+                onAnnounce={announce}
+                onClose={() => setShowTranslatedPdf(false)}
+              />
+            )}
           </main>
 
           {/* Right Column: AI Assistant */}
@@ -2053,52 +2130,86 @@ export function App(): React.ReactElement {
             }
           >
             <div
-              role="tablist"
-              aria-label="助手面板切换"
-              style={{ display: "flex", borderBottom: "1px solid var(--pb-border-light)", flexShrink: 0 }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                minHeight: "38px",
+                padding: "0 12px",
+                borderBottom: "1px solid var(--pb-border-light)",
+                flexShrink: 0,
+              }}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightTab === "qa"}
-                onClick={() => setRightTab("qa")}
-                style={{
-                  flex: 1,
-                  minHeight: "38px",
-                  border: "none",
-                  borderBottom: rightTab === "qa" ? "2px solid var(--pb-accent)" : "2px solid transparent",
-                  background: rightTab === "qa" ? "var(--pb-surface)" : "transparent",
-                  color: rightTab === "qa" ? "var(--pb-accent)" : "var(--pb-text-muted)",
-                  fontWeight: rightTab === "qa" ? 600 : 500,
-                  fontSize: "0.84rem",
-                  cursor: "pointer",
-                }}
-              >
-                问答
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightTab === "translate"}
-                onClick={() => setRightTab("translate")}
-                style={{
-                  flex: 1,
-                  minHeight: "38px",
-                  border: "none",
-                  borderBottom:
-                    rightTab === "translate" ? "2px solid var(--pb-accent)" : "2px solid transparent",
-                  background: rightTab === "translate" ? "var(--pb-surface)" : "transparent",
-                  color: rightTab === "translate" ? "var(--pb-accent)" : "var(--pb-text-muted)",
-                  fontWeight: rightTab === "translate" ? 600 : 500,
-                  fontSize: "0.84rem",
-                  cursor: "pointer",
-                }}
-              >
-                译文
-              </button>
+              <span style={{ fontSize: "0.86rem", fontWeight: 600, color: "var(--pb-text)" }}>
+                AI 助手
+              </span>
             </div>
 
-            {rightTab === "qa" && (
+            <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px", minHeight: 0 }}>
+              <JobStatus
+                trackedJobs={trackedJobs}
+                onCancel={async (jid) => {
+                  try {
+                    const updated = await cancelJob(jid);
+                    setTrackedJobs((prev) =>
+                      prev.map((item) => (item.job.id === jid ? { ...item, job: updated } : item))
+                    );
+                  } catch {
+                    // already finished
+                  }
+                }}
+                onRetry={async (tracked) => {
+                  try {
+                    const { job_id } = await retryJobApi(tracked.job.id);
+                    setTrackedJobs((prev) => prev.filter((x) => x.job.id !== tracked.job.id));
+                    registerTrackedJob(job_id, tracked.job.kind as "ask" | "explain" | "translate", {
+                      question: tracked.question,
+                      scopeType: tracked.scopeType,
+                      scopeLabel: tracked.scopeLabel,
+                      anchor: tracked.anchor,
+                      level: tracked.level,
+                      language: tracked.language,
+                    });
+                  } catch {
+                    setInlineNavError("重试任务失败，请稍后重试。");
+                  }
+                }}
+                onEditAndRetry={(tracked) => {
+                  // Restore exact question, scope, level, language into input (§9.9, T-68)
+                  setAskDraft(tracked.question);
+                  setSelectedScope(tracked.scopeType);
+                  if (tracked.level) handleChangeExplainLevel(tracked.level);
+                  handleChangeAnswerLanguage(tracked.language);
+                  if (tracked.anchor) setActiveAnchorForAsk(tracked.anchor);
+                  askInputRef.current?.focus();
+                }}
+                onDismiss={(jid) => {
+                  setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
+                }}
+              />
+
+              <AnswerPanel
+                answers={answers}
+                paperFileMissing={currentPaper.file_missing}
+                onJumpToEvidence={handleJumpToEvidence}
+                onSaveAnswerAsNote={(ans) => void handleSaveAnswerAsNote(ans)}
+                onPickStarterQuestion={(q) => {
+                  setAskDraft(q);
+                  askInputRef.current?.focus();
+                }}
+              />
+            </div>
+
+            {/* Bottom Ask Input Form (ScopeSelector placed in 1st position inside ask area) */}
+            <form
+              onSubmit={(e) => void handleSubmitAsk(e)}
+              style={{
+                padding: "10px 12px",
+                borderTop: "1px solid var(--pb-border-light)",
+                background: "var(--pb-surface)",
+                flexShrink: 0,
+              }}
+            >
               <ScopeSelector
                 selectedScope={selectedScope}
                 scopes={scopes}
@@ -2119,101 +2230,6 @@ export function App(): React.ReactElement {
                   }
                 }}
               />
-            )}
-
-            <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px", minHeight: 0 }}>
-              <div style={{ display: rightTab === "qa" ? "block" : "none" }}>
-                <JobStatus
-                  trackedJobs={trackedJobs}
-                  onCancel={async (jid) => {
-                    try {
-                      const updated = await cancelJob(jid);
-                      setTrackedJobs((prev) =>
-                        prev.map((item) => (item.job.id === jid ? { ...item, job: updated } : item))
-                      );
-                    } catch {
-                      // already finished
-                    }
-                  }}
-                  onRetry={async (tracked) => {
-                    try {
-                      const { job_id } = await retryJobApi(tracked.job.id);
-                      setTrackedJobs((prev) => prev.filter((x) => x.job.id !== tracked.job.id));
-                      registerTrackedJob(job_id, tracked.job.kind as "ask" | "explain" | "translate", {
-                        question: tracked.question,
-                        scopeType: tracked.scopeType,
-                        scopeLabel: tracked.scopeLabel,
-                        anchor: tracked.anchor,
-                        level: tracked.level,
-                        language: tracked.language,
-                      });
-                    } catch {
-                      setInlineNavError("重试任务失败，请稍后重试。");
-                    }
-                  }}
-                  onEditAndRetry={(tracked) => {
-                    // Restore exact question, scope, level, language into input (§9.9, T-68)
-                    setAskDraft(tracked.question);
-                    setSelectedScope(tracked.scopeType);
-                    if (tracked.level) handleChangeExplainLevel(tracked.level);
-                    handleChangeAnswerLanguage(tracked.language);
-                    if (tracked.anchor) setActiveAnchorForAsk(tracked.anchor);
-                    askInputRef.current?.focus();
-                  }}
-                  onDismiss={(jid) => {
-                    setTrackedJobs((prev) => prev.filter((item) => item.job.id !== jid));
-                  }}
-                />
-
-                <AnswerPanel
-                  answers={answers}
-                  paperFileMissing={currentPaper.file_missing}
-                  onJumpToEvidence={handleJumpToEvidence}
-                  onSaveAnswerAsNote={(ans) => void handleSaveAnswerAsNote(ans)}
-                  onPickStarterQuestion={(q) => {
-                    setAskDraft(q);
-                    askInputRef.current?.focus();
-                  }}
-                />
-              </div>
-
-              <div style={{ display: rightTab === "translate" ? "block" : "none" }}>
-                <TranslationPanel
-                  paperId={currentPaper.id}
-                  chapters={chapters}
-                  activeChapterId={activeChapter?.id ?? null}
-                  providerSettings={providerSettings}
-                  paperFileMissing={currentPaper.file_missing}
-                  readingOrder={readingOrder}
-                  reparsingPaper={reparsingPaper}
-                  translateEngine={translateEngine}
-                  onChangeTranslateEngine={handleChangeTranslateEngine}
-                  onReparsePaper={handleReparsePaper}
-                  withCloudConsent={withCloudConsent}
-                  onJumpToParagraph={(pg, bboxes, quote, triggerEl) => {
-                    runWithDraftGuard(() => {
-                      recordReturnPositionIfEmpty(triggerEl);
-                      setActiveHighlight({ page: pg, bboxes, quote });
-                      setPageInput(String(pg));
-                      readerRef.current?.jumpToPosition(pg, 0);
-                    });
-                  }}
-                  onAnnounce={announce}
-                />
-              </div>
-            </div>
-
-            {/* Bottom Ask Input Form (shown in Q&A tab) */}
-            {rightTab === "qa" && (
-              <form
-              onSubmit={(e) => void handleSubmitAsk(e)}
-              style={{
-                padding: "10px 12px",
-                borderTop: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                flexShrink: 0,
-              }}
-            >
               <label htmlFor="pb-ask-input" style={{ display: "block", fontSize: "0.8rem", marginBottom: "4px" }}>
                 围绕原文提问（Alt+Q）
               </label>
@@ -2344,7 +2360,6 @@ export function App(): React.ReactElement {
                 </button>
               </div>
             </form>
-            )}
           </aside>
         </div>
       )}

@@ -26,12 +26,11 @@ export function ScopeSelector({
     <div
       data-testid="pb-scope-controls"
       style={{
-        padding: "10px 12px",
-        borderBottom: "1px solid var(--pb-border-subtle)",
-        background: "var(--pb-surface)",
+        padding: "0 0 8px",
+        background: "transparent",
         display: "flex",
         flexDirection: "column",
-        gap: "8px",
+        gap: "6px",
         flexShrink: 0,
       }}
     >

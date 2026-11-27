@@ -34,6 +34,7 @@ interface TranslationPanelProps {
   translateEngine: TranslateEngine;
   onChangeTranslateEngine: (engine: TranslateEngine) => void;
   onReparsePaper: (order: ReadingOrder) => Promise<void>;
+  onTranslationsUpdated?: () => void;
   withCloudConsent: (
     scopeLabel: string,
     paragraphCount: number,
@@ -61,6 +62,7 @@ export function TranslationPanel({
   translateEngine,
   onChangeTranslateEngine,
   onReparsePaper,
+  onTranslationsUpdated,
   withCloudConsent,
   onJumpToParagraph,
   onAnnounce,
@@ -154,8 +156,10 @@ export function TranslationPanel({
         // Refresh bilingual rows incrementally while translating!
         await refreshTranslations();
         if (latest.status === "succeeded") {
+          onTranslationsUpdated?.();
           onAnnounce("翻译已完成");
         } else if (latest.status === "cancelled") {
+          onTranslationsUpdated?.();
           onAnnounce(latest.progress_text || "翻译任务已取消");
         } else if (latest.status === "failed") {
           onAnnounce(latest.error?.message || "翻译任务失败");
@@ -165,7 +169,7 @@ export function TranslationPanel({
       }
     }, 300);
     return () => window.clearInterval(timer);
-  }, [activeJob, refreshTranslations, onAnnounce]);
+  }, [activeJob, refreshTranslations, onTranslationsUpdated, onAnnounce]);
 
   const startChapterTranslate = async (force = false) => {
     const chId = effectiveChapterId ?? activeChapterId ?? chapters[0]?.id;

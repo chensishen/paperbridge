@@ -644,3 +644,23 @@ export async function translateParagraphApi(
     body: JSON.stringify({ paragraph_id: paragraphId, force: true, engine }),
   });
 }
+
+export async function updateTranslationApi(
+  paperId: string,
+  paragraphId: string,
+  text: string
+): Promise<TranslationEntry> {
+  const res = await apiFetch<{ translation: TranslationEntry }>(
+    `/api/papers/${paperId}/translations/${paragraphId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }
+  );
+  return res.translation;
+}
+
+export function getTranslatedPdfUrl(paperId: string, version: number, download = false): string {
+  return `/api/papers/${paperId}/translated-pdf?v=${version}${download ? "&download=1" : ""}`;
+}

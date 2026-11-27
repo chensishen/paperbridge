@@ -147,8 +147,13 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     await page.getByRole("tabpanel", { name: "目录面板" }).getByRole("button", { name: /2 Method/ }).click();
     await expect(page.getByTestId("pb-page-input")).toHaveValue("4");
 
-    // Open Assistant "译文" tab
-    await page.getByRole("tab", { name: "译文" }).click();
+    // Open independent side-by-side Translated Chinese PDF pane next to original PDF
+    await page.getByTestId("pb-toggle-translated-pdf-btn").click();
+    await expect(page.getByTestId("pb-translated-pdf-pane")).toBeVisible();
+    await expect(page.getByTestId("pb-translated-pdf-page-4")).toBeVisible({ timeout: 10000 });
+
+    // Switch to "段落列表" view inside the independent translation pane for glossary & bilingual inspection
+    await page.getByTestId("pb-tr-view-list").click();
     await expect(page.getByTestId("pb-translation-panel")).toBeVisible();
 
     // T-P1-05 / T-P1-08: Add glossary term `self-attention -> 自注意力` via UI
@@ -223,6 +228,28 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
       { timeout: 10000 }
     );
     await expect(page.getByTestId(`pb-term-warning-${mismatchItem.paragraph_id}`)).toHaveCount(0);
+
+    // Switch back to side-by-side Translated PDF mode: verify click-to-edit Chinese text & PDF regeneration
+    await page.getByTestId("pb-tr-view-pdf").click();
+    const editHit = page.getByTestId(`pb-translated-para-hit-${mismatchItem.paragraph_id}`).first();
+    await expect(editHit).toBeVisible({ timeout: 10000 });
+    await editHit.click();
+    await expect(page.getByTestId("pb-edit-translation-dialog")).toBeVisible();
+    await page
+      .getByTestId("pb-pdf-edit-translation-input")
+      .fill("手动编辑后的中文译文：多头自注意力机制处理上下文。");
+    await page.getByTestId("pb-pdf-save-translation-btn").click();
+    await expect(page.getByTestId("pb-edit-translation-dialog")).toHaveCount(0);
+
+    // Verify generated translated PDF endpoint returns a valid PDF after edit
+    const pdfResp = await request.get(`/api/papers/${paperId}/translated-pdf`);
+    expect(pdfResp.status()).toBe(200);
+    expect(pdfResp.headers()["content-type"]).toContain("application/pdf");
+    const pdfBytes = await pdfResp.body();
+    expect(pdfBytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    // Return to "段落列表" mode to verify full-paper 2-step confirmation + cancel flow
+    await page.getByTestId("pb-tr-view-list").click();
 
     // T-P1-07(E): Full-paper translation -> Step 1 confirm (counts) -> Step 2 extra cloud confirm -> cancel preserves written rows!
     stub.setDelayMs(150);

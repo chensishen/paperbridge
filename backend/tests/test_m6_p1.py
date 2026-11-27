@@ -562,9 +562,38 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             assert force_job["result"]["skipped_count"] == 0
             assert force_job["result"]["translated_count"] == force_job["result"]["total"]
 
+            # Manual edit of a translated paragraph via PATCH + generated Chinese-replaced PDF via GET
+            target_pid = fixed_item["paragraph_id"]
+            edited_zh = "手动修改后的中文译文：该编码器包含多头自注意力机制与前馈子层。"
+            r_patch = client.patch(
+                f"/api/papers/{paper_id}/translations/{target_pid}",
+                json={"text": edited_zh},
+            )
+            assert r_patch.status_code == 200
+            patched = r_patch.json()["translation"]
+            assert patched["text"] == edited_zh
+            assert patched["model"] == "user_edited"
+            assert patched["term_issues"] == []
+
+            r_pdf = client.get(f"/api/papers/{paper_id}/translated-pdf")
+            assert r_pdf.status_code == 200
+            assert r_pdf.headers["content-type"].startswith("application/pdf")
+            assert r_pdf.content.startswith(b"%PDF-")
+            import fitz  # noqa: PLC0415
+
+            with fitz.open(stream=r_pdf.content, filetype="pdf") as tr_doc:
+                assert len(tr_doc) == cur_page_count(client, paper_id)
+                extracted_page_text = tr_doc[fixed_item["page"] - 1].get_text()
+                assert "手动修改后的中文译文" in extracted_page_text
+
             # Delete glossary term
             del_r = client.delete(f"/api/glossary/{term_id}")
             assert del_r.status_code == 200
             assert client.get(f"/api/papers/{paper_id}/glossary").json()["terms"] == []
     finally:
         stub.close()
+
+
+def cur_page_count(client: TestClient, paper_id: str) -> int:
+    papers = client.get("/api/papers").json()["papers"]
+    return int(next(p["page_count"] for p in papers if p["id"] == paper_id))
