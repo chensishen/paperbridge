@@ -1,42 +1,125 @@
+"""Unified API error definitions and FastAPI exception handlers."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
-@dataclass
 class AppError(Exception):
-    code: str
-    message: str
-    status_code: int = 422
-    details: Any = None
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = 400,
+        details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.details = details or {}
+        self.headers = headers or {}
 
-    def to_http(self) -> HTTPException:
-        return HTTPException(
-            status_code=self.status_code,
-            detail={"error": {"code": self.code, "message": self.message, "details": self.details}},
+
+def register_error_handlers(app: FastAPI, spa_dist: Path | None = None) -> None:
+    dist_root = spa_dist.resolve() if (spa_dist is not None and spa_dist.is_dir()) else None
+
+    @app.exception_handler(AppError)
+    async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            headers=exc.headers or None,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                }
+            },
         )
 
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> Response:
+        path = request.url.path
+        is_api_or_asset = (
+            path == "/api"
+            or path.startswith("/api/")
+            or path.startswith("/assets/")
+            or path.startswith("/pdfjs/")
+        )
+        if (
+            exc.status_code == 404
+            and dist_root is not None
+            and request.method in ("GET", "HEAD")
+            and not is_api_or_asset
+        ):
+            rel_path = path.lstrip("/")
+            if rel_path:
+                candidate = (dist_root / rel_path).resolve()
+                if candidate.is_file() and candidate.is_relative_to(dist_root):
+                    return FileResponse(str(candidate))
+            index_file = dist_root / "index.html"
+            if index_file.is_file():
+                return FileResponse(str(index_file))
 
-ERROR_MESSAGES = {
-    "FILE_TOO_LARGE": "PDF 文件超过大小上限，请压缩或选择更小的文件。",
-    "NOT_A_PDF": "文件不是有效的 PDF，请重新选择。",
-    "PDF_CORRUPT": "PDF 文件已损坏，请尝试重新下载或导出。",
-    "PDF_ENCRYPTED": "PDF 已加密，请先移除密码后重新导入。",
-    "TOO_MANY_PAGES": "PDF 页数超过上限，请选择页数更少的文件。",
-    "SCANNED_PDF_UNSUPPORTED": "该 PDF 可能是扫描件，当前版本需要可选择文本的 PDF。",
-    "NO_TEXT_EXTRACTED": "未能从 PDF 中提取正文，请选择文本型 PDF。",
-    "PAPER_FILE_MISSING": "原始 PDF 文件已丢失，重新导入同一文件即可恢复。",
-    "SCOPE_UNAVAILABLE": "所选范围没有可用正文。",
-    "ANCHOR_NOT_FOUND": "无法定位所选文本，请重新选择。",
-    "PAPER_NOT_FOUND": "论文不存在或已被删除。",
-    "DELETION_NOT_FOUND": "删除记录不存在。",
-    "JOB_ALREADY_FINISHED": "任务已经结束。",
-    "PROVIDER_NOT_CONFIGURED": "尚未配置模型，见设置。",
-    "CONSENT_DENIED": "需要授权后才能将内容发送到云端提供方。",
-    "MODEL_ERROR": "模型调用失败，请稍后重试。",
-    "MODEL_TIMEOUT": "模型调用超时，请稍后重试。",
-    "SERVER_RESTARTED": "本地服务重启，任务已停止，请重试。",
-}
+        if exc.status_code == 404:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": {
+                        "code": "NOT_FOUND",
+                        "message": "未找到请求的资源或接口路径。",
+                        "details": {},
+                    }
+                },
+            )
+        if exc.status_code == 405:
+            return JSONResponse(
+                status_code=405,
+                headers=dict(exc.headers) if exc.headers else None,
+                content={
+                    "error": {
+                        "code": "METHOD_NOT_ALLOWED",
+                        "message": "不支持的请求方法。",
+                        "details": {},
+                    }
+                },
+            )
+        return JSONResponse(
+            status_code=exc.status_code,
+            headers=dict(exc.headers) if exc.headers else None,
+            content={
+                "error": {
+                    "code": "HTTP_ERROR",
+                    "message": str(exc.detail or "请求处理失败。"),
+                    "details": {},
+                }
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Sanitize validation errors so raw input values (questions, keys) are not echoed verbatim
+        fields = [
+            ".".join(str(loc) for loc in err.get("loc", []))
+            for err in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION",
+                    "message": "请求参数不合法，请检查输入格式后重试。",
+                    "details": {"fields": fields},
+                }
+            },
+        )

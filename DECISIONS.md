@@ -1,27 +1,10 @@
-# Decisions
+# PaperBridge 架构与实现决策记录（DECISIONS.md）
 
-## 2026-11-24
+本文档按《PaperBridge 开发执行手册（Agent 版）v1.3》§0 规则 2 记录未覆盖细节的自主技术决策。
 
-### D-01 SQLite FTS 索引形态
-
-- 问题：文档指定 FTS5/BM25，但段落使用 UUID 主键，外部内容表需要额外维护整数 rowid 映射。
-- 选择：使用独立 FTS5 表，显式保存 `paragraph_id`、`paper_id`、`chapter_id` 与 `page`。
-- 理由：删除、按论文过滤和测试更直接，检索行为仍为 BM25，不引入向量模型或外部服务。
-
-### D-02 PDF 坐标转换
-
-- 问题：PyMuPDF 坐标原点在左上，PDF.js viewport 采用 PDF 左下坐标。
-- 选择：渲染时按页高做一次 Y 轴翻转，再交给 `convertToViewportRectangle`。
-- 理由：选区、段落焦点框与证据高亮使用同一坐标系，避免高亮落到页面底部。
-
-### D-03 浏览器测试运行时
-
-- 问题：当前网络无法从 Playwright CDN 稳定下载 Chromium。
-- 选择：macOS 且存在系统 Google Chrome 时，Playwright 使用系统 Chrome；其他平台仍回退到 Playwright Chromium。
-- 理由：保持真实 Chromium 渲染与自动化能力，同时不把产品运行时绑定到某个下载源。
-
-### D-04 加密 PDF fixture
-
-- 问题：PyMuPDF 重新执行 AES 加密时会生成随机盐，导致同一脚本两次产物哈希不同。
-- 选择：保存一个固定的最小加密 PDF 的 Base64 素材，fixture 脚本解码后写入 `encrypted.pdf`。
-- 理由：测试仍由脚本生成，同时保证离线、可复现与字节确定。
+| 日期 | 编号 | 问题 | 选择 | 理由 |
+| --- | --- | --- | --- | --- |
+| 2026-11-25 | D-01 | 仓库根目录位置 | 直接以工作区根目录作为仓库根，放置 `Makefile`、`backend/`、`frontend/`、`usability/` | 与当前工作目录一致，方便直接运行 `make setup` / `make test` / `make run`，并与 `示例论文/` 同级协作 |
+| 2026-11-25 | D-02 | SQLite 级联删除与 FTS5 外部内容同步 | 为 `paragraphs.chapter_id`、`evidence.paragraph_id`、`translations.paragraph_id` 补充 `ON DELETE CASCADE`，并为 `paragraphs_fts` 建立 `AFTER INSERT/DELETE/UPDATE` 触发器 | 保证删除论文时外键级联顺序无冲突，且 FTS5 索引在同一事务内自动同步清理，不留脏索引 |
+| 2026-11-25 | D-03 | 多格式模型 API 支持（OpenAI Chat / Responses / Anthropic / Gemini） | 除手册规定的 `mock` 与 `openai_compat`（Chat Completions）外，支持 `PB_PROVIDER=responses`、`anthropic`、`gemini` 以及 `PB_API_FORMAT` 协议切换；所有云端适配器均保持 `is_cloud=True`、二次授权校验与密钥隔离 | 满足多格式 API 接入需求（含本地 Magpie 网关的 Chat Completions、Responses、Anthropic Messages 端点），同时完全兼容手册 P0/P1 测试契约 |
+| 2026-11-25 | D-04 | PDF 夹具生成字节级确定性 | `gen_fixtures.py` 固定随机种子、清空 PDF 元数据，并用 `garbage=4, deflate=True, no_new_id=True` 保存，同时规范化 trailer ID | 确保 `make fixtures` 连续两次运行生成的 PDF 字节与 SHA-256 完全一致 |

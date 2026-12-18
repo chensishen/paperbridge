@@ -1,1 +1,1 @@
-"""HTTP API routers."""
+"""FastAPI route modules."""

@@ -1,1 +1,1 @@
-"""PDF validation, extraction, and anchor helpers."""
+"""PDF validation, extraction, chapter segmentation, normalization, and anchor resolution."""

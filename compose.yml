@@ -1,0 +1,57 @@
+services:
+  paperbridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    image: paperbridge:latest
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      # 默认仅绑定宿主机回环地址，防止共享数据库实例被公网明文直连；生产请配合 HTTPS 反向代理与前置访问控制
+      - "${PB_BIND_HOST:-127.0.0.1}:${PB_PORT:-8765}:8765"
+    volumes:
+      - paperbridge_data:/app/data
+    environment:
+      PB_DATA_DIR: /app/data
+      PB_SERVE_STATIC: ${PB_SERVE_STATIC:-1}
+      PB_ALLOWED_ORIGINS: ${PB_ALLOWED_ORIGINS:-}
+      PB_PROVIDER: ${PB_PROVIDER:-mock}
+      PB_API_FORMAT: ${PB_API_FORMAT:-auto}
+      PB_LLM_PASSWORD: ${PB_LLM_PASSWORD:-}
+      PB_LLM_TOKEN_TTL_SEC: ${PB_LLM_TOKEN_TTL_SEC:-1800}
+      PB_TRUST_PROXY: ${PB_TRUST_PROXY:-0}
+      PB_OPENAI_BASE_URL: ${PB_OPENAI_BASE_URL:-}
+      PB_OPENAI_API_KEY: ${PB_OPENAI_API_KEY:-}
+      PB_OPENAI_MODEL: ${PB_OPENAI_MODEL:-}
+      PB_ANTHROPIC_BASE_URL: ${PB_ANTHROPIC_BASE_URL:-}
+      PB_ANTHROPIC_API_KEY: ${PB_ANTHROPIC_API_KEY:-}
+      PB_ANTHROPIC_MODEL: ${PB_ANTHROPIC_MODEL:-}
+      PB_GEMINI_BASE_URL: ${PB_GEMINI_BASE_URL:-}
+      PB_GEMINI_API_KEY: ${PB_GEMINI_API_KEY:-}
+      PB_GEMINI_MODEL: ${PB_GEMINI_MODEL:-}
+      PB_MAX_PDF_MB: ${PB_MAX_PDF_MB:-20}
+      PB_MAX_PAGES: ${PB_MAX_PAGES:-200}
+      PB_CONFIRM_CHARS: ${PB_CONFIRM_CHARS:-50000}
+      PB_MODEL_TIMEOUT_SEC: ${PB_MODEL_TIMEOUT_SEC:-55}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  paperbridge_data:

@@ -1,69 +1,131 @@
+"""Paper terminology glossary CRUD endpoints (§8, §9.7, T-P1-05, T-P1-08)."""
+
 from __future__ import annotations
 
-import uuid
+import sqlite3
+from typing import Any
 
-from fastapi import APIRouter, Response
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 
-from ..clock import iso_now
-from ..db import execute, fetch_all, fetch_one
-from ..errors import AppError
+from app.clock import now
+from app.db import Database, new_id
+from app.errors import AppError
 
-router = APIRouter()
+router = APIRouter(prefix="/api", tags=["glossary"])
 
 
-class GlossaryCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class CreateGlossaryRequest(BaseModel):
     term_en: str = Field(min_length=1, max_length=200)
     term_zh: str = Field(min_length=1, max_length=200)
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = Field(default=None, max_length=500)
 
 
-class GlossaryPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class UpdateGlossaryRequest(BaseModel):
     term_en: str | None = Field(default=None, min_length=1, max_length=200)
     term_zh: str | None = Field(default=None, min_length=1, max_length=200)
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _serialize_term(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "paper_id": row["paper_id"],
+        "term_en": row["term_en"],
+        "term_zh": row["term_zh"],
+        "note": row["note"],
+        "created_at": row["created_at"],
+    }
 
 
 @router.get("/papers/{paper_id}/glossary")
-def list_terms(paper_id: str) -> list[dict]:
-    return fetch_all(
-        "SELECT * FROM glossary_terms WHERE paper_id=? ORDER BY term_en",
-        (paper_id,),
-    )
+async def list_glossary(paper_id: str, request: Request) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    with db.read_conn() as conn:
+        paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if not paper:
+            raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
+        rows = conn.execute(
+            "SELECT * FROM glossary_terms WHERE paper_id = ? ORDER BY created_at ASC, rowid ASC",
+            (paper_id,),
+        ).fetchall()
+    return {"terms": [_serialize_term(r) for r in rows]}
 
 
 @router.post("/papers/{paper_id}/glossary", status_code=201)
-def create_term(paper_id: str, body: GlossaryCreate) -> dict:
-    term_id = uuid.uuid4().hex
+async def create_glossary_term(
+    paper_id: str, payload: CreateGlossaryRequest, request: Request
+) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    term_en = payload.term_en.strip()
+    term_zh = payload.term_zh.strip()
+    note = payload.note.strip() if payload.note else None
+    if not term_en or not term_zh:
+        raise AppError("VALIDATION", "英文术语与中文译名均不能为空。", status_code=422)
+
+    term_id = new_id()
+    ts = now()
     try:
-        execute(
-            "INSERT INTO glossary_terms(id,paper_id,term_en,term_zh,note,created_at)"
-            " VALUES(?,?,?,?,?,?)",
-            (term_id, paper_id, body.term_en, body.term_zh, body.note, iso_now()),
-        )
-    except Exception as exc:
-        raise AppError("VALIDATION", "该英文术语已存在。", 422) from exc
-    return fetch_one("SELECT * FROM glossary_terms WHERE id=?", (term_id,))
+        with db.write_tx() as conn:
+            paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
+            if not paper:
+                raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
+            conn.execute(
+                """
+                INSERT INTO glossary_terms(id, paper_id, term_en, term_zh, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (term_id, paper_id, term_en, term_zh, note, ts),
+            )
+            row = conn.execute("SELECT * FROM glossary_terms WHERE id = ?", (term_id,)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise AppError(
+            "TERM_EXISTS",
+            f"术语“{term_en}”已存在于当前论文术语表中，请直接编辑原条目。",
+            status_code=409,
+        ) from exc
+
+    assert row is not None
+    return {"term": _serialize_term(row)}
 
 
 @router.patch("/glossary/{term_id}")
-def update_term(term_id: str, body: GlossaryPatch) -> dict:
-    row = fetch_one("SELECT * FROM glossary_terms WHERE id=?", (term_id,))
-    if not row:
-        raise AppError("GLOSSARY_NOT_FOUND", "术语不存在。", 404)
-    values = body.model_dump(exclude_unset=True)
-    for key, value in values.items():
-        row[key] = value
-    execute(
-        "UPDATE glossary_terms SET term_en=?,term_zh=?,note=? WHERE id=?",
-        (row["term_en"], row["term_zh"], row["note"], term_id),
-    )
-    return fetch_one("SELECT * FROM glossary_terms WHERE id=?", (term_id,))
+async def update_glossary_term(
+    term_id: str, payload: UpdateGlossaryRequest, request: Request
+) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    try:
+        with db.write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM glossary_terms WHERE id = ?", (term_id,)
+            ).fetchone()
+            if not existing:
+                raise AppError("TERM_NOT_FOUND", "未找到指定的术语条目。", status_code=404)
+            new_en = payload.term_en.strip() if payload.term_en is not None else existing["term_en"]
+            new_zh = payload.term_zh.strip() if payload.term_zh is not None else existing["term_zh"]
+            new_note = payload.note.strip() if payload.note is not None else existing["note"]
+            if not new_en or not new_zh:
+                raise AppError("VALIDATION", "英文术语与中文译名均不能为空。", status_code=422)
+            conn.execute(
+                "UPDATE glossary_terms SET term_en = ?, term_zh = ?, note = ? WHERE id = ?",
+                (new_en, new_zh, new_note, term_id),
+            )
+            row = conn.execute("SELECT * FROM glossary_terms WHERE id = ?", (term_id,)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise AppError(
+            "TERM_EXISTS",
+            "该英文术语已存在于术语表中。",
+            status_code=409,
+        ) from exc
+    assert row is not None
+    return {"term": _serialize_term(row)}
 
 
-@router.delete("/glossary/{term_id}", status_code=204)
-def delete_term(term_id: str):
-    execute("DELETE FROM glossary_terms WHERE id=?", (term_id,))
-    return Response(status_code=204)
+@router.delete("/glossary/{term_id}")
+async def delete_glossary_term(term_id: str, request: Request) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    with db.write_tx() as conn:
+        cur = conn.execute("DELETE FROM glossary_terms WHERE id = ?", (term_id,))
+        if cur.rowcount == 0:
+            raise AppError("TERM_NOT_FOUND", "未找到指定的术语条目。", status_code=404)
+    return {"deleted": True, "id": term_id}

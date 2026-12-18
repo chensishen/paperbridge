@@ -1,5 +1,3 @@
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS papers(
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -26,7 +24,7 @@ CREATE TABLE IF NOT EXISTS chapters(
 CREATE TABLE IF NOT EXISTS paragraphs(
   id TEXT PRIMARY KEY,
   paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-  chapter_id TEXT NOT NULL REFERENCES chapters(id),
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
   ord INTEGER NOT NULL,
   page INTEGER NOT NULL,
   text TEXT NOT NULL,
@@ -37,19 +35,24 @@ CREATE TABLE IF NOT EXISTS paragraphs(
   has_formula INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX IF NOT EXISTS idx_chapters_paper ON chapters(paper_id, ord);
-CREATE INDEX IF NOT EXISTS idx_paragraphs_paper_page ON paragraphs(paper_id, page, ord);
-CREATE INDEX IF NOT EXISTS idx_paragraphs_chapter ON paragraphs(chapter_id, ord);
-CREATE INDEX IF NOT EXISTS idx_paragraphs_hash ON paragraphs(paper_id, text_hash);
-
 CREATE VIRTUAL TABLE IF NOT EXISTS paragraphs_fts USING fts5(
-  paragraph_id UNINDEXED,
-  paper_id UNINDEXED,
-  chapter_id UNINDEXED,
-  page UNINDEXED,
   norm_text,
-  tokenize='porter'
+  content='paragraphs',
+  tokenize='porter unicode61'
 );
+
+CREATE TRIGGER IF NOT EXISTS paragraphs_ai AFTER INSERT ON paragraphs BEGIN
+  INSERT INTO paragraphs_fts(rowid, norm_text) VALUES (new.rowid, new.norm_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS paragraphs_ad AFTER DELETE ON paragraphs BEGIN
+  INSERT INTO paragraphs_fts(paragraphs_fts, rowid, norm_text) VALUES('delete', old.rowid, old.norm_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS paragraphs_au AFTER UPDATE ON paragraphs BEGIN
+  INSERT INTO paragraphs_fts(paragraphs_fts, rowid, norm_text) VALUES('delete', old.rowid, old.norm_text);
+  INSERT INTO paragraphs_fts(rowid, norm_text) VALUES (new.rowid, new.norm_text);
+END;
 
 CREATE TABLE IF NOT EXISTS reading_sessions(
   paper_id TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
@@ -81,7 +84,7 @@ CREATE TABLE IF NOT EXISTS answers(
 CREATE TABLE IF NOT EXISTS evidence(
   id TEXT PRIMARY KEY,
   answer_id TEXT NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
-  paragraph_id TEXT NOT NULL REFERENCES paragraphs(id),
+  paragraph_id TEXT NOT NULL REFERENCES paragraphs(id) ON DELETE CASCADE,
   page INTEGER NOT NULL,
   quote TEXT NOT NULL,
   start_offset INTEGER NOT NULL,
@@ -132,13 +135,10 @@ CREATE TABLE IF NOT EXISTS jobs(
   updated_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_jobs_paper ON jobs(paper_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
-
 CREATE TABLE IF NOT EXISTS translations(
   id TEXT PRIMARY KEY,
   paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-  paragraph_id TEXT NOT NULL REFERENCES paragraphs(id),
+  paragraph_id TEXT NOT NULL REFERENCES paragraphs(id) ON DELETE CASCADE,
   target TEXT NOT NULL DEFAULT 'zh',
   text TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('ok','low_confidence')),
@@ -183,4 +183,12 @@ CREATE TABLE IF NOT EXISTS deletion_requests(
   updated_at TEXT NOT NULL
 );
 
-PRAGMA user_version = 1;
+CREATE INDEX IF NOT EXISTS idx_chapters_paper_ord ON chapters(paper_id, ord);
+CREATE INDEX IF NOT EXISTS idx_paragraphs_paper_page_ord ON paragraphs(paper_id, page, ord);
+CREATE INDEX IF NOT EXISTS idx_paragraphs_chapter_ord ON paragraphs(chapter_id, ord);
+CREATE INDEX IF NOT EXISTS idx_answers_paper_created ON answers(paper_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_evidence_answer_ord ON evidence(answer_id, ord);
+CREATE INDEX IF NOT EXISTS idx_notes_paper_page_created ON notes(paper_id, page, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_paper_status ON jobs(paper_id, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_dedupe_status ON jobs(dedupe_key, status);
+CREATE INDEX IF NOT EXISTS idx_translations_paper_para ON translations(paper_id, paragraph_id);

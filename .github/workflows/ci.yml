@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, renew]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "backend/pyproject.toml"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "backend[dev]"
+      - name: Generate deterministic test fixtures
+        run: python backend/tests/gen_fixtures.py
+      - name: Lint backend (ruff)
+        working-directory: backend
+        run: ruff check app tests
+      - name: Run backend tests (pytest)
+        working-directory: backend
+        run: pytest -q
+      - name: Run usability script tests
+        run: python -m pytest usability/test_analyze.py -q
+
+  frontend:
+    name: Frontend Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: TypeScript typecheck
+        working-directory: frontend
+        run: npx tsc --noEmit
+      - name: Run unit tests (Vitest)
+        working-directory: frontend
+        run: npm run test -- --run
+      - name: Build static frontend (same-origin)
+        working-directory: frontend
+        run: npm run build
+      - name: Build static frontend (custom VITE_API_BASE_URL)
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: https://api.example.com
+        run: npm run build
+
+  docker:
+    name: Docker Compose & Container Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose config
+        run: docker compose config -q
+      - name: Build Docker image
+        run: docker build -t paperbridge:ci .
+      - name: Smoke test non-root container health
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f pb-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name pb-ci -p 127.0.0.1:8765:8765 -e PB_PROVIDER=mock paperbridge:ci
+          UID_IN_CONTAINER="$(docker exec pb-ci id -u)"
+          test "$UID_IN_CONTAINER" = "10001"
+          for i in $(seq 1 30); do
+            if python3 -c "import json, urllib.request; d = json.loads(urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=2).read()); assert d.get('ok') is True and d.get('fts5') is True" >/dev/null 2>&1; then
+              echo "Health check passed"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs pb-ci
+          exit 1

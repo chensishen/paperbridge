@@ -1,0 +1,56 @@
+.git
+.gitignore
+.DS_Store
+
+# Environment & local secrets (root, frontend/, backend/, etc.)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local data & databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# Python caches & virtualenvs
+.venv/
+backend/.venv/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+backend/tests/
+
+# Frontend build / test / dependency artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/public/pdfjs/
+frontend/e2e/
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/playwright.config.ts
+
+# Platform & editor metadata
+.github/
+.vercel/
+.netlify/
+.vscode/
+.idea/
+
+# Docs, reports & sample assets not needed at runtime
+*.md
+!README.md
+*.png
+usability/
+示例论文/

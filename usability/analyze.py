@@ -1,125 +1,145 @@
+"""Usability observation sheet analyzer (§12.4.2, T-76).
+
+Reads CSV observations and computes per-task independent completion rate,
+U3 30-second evidence location pass rate, median completion time, and pass/fail verdict.
+"""
+
 from __future__ import annotations
 
 import argparse
 import csv
+import io
 import math
 import statistics
 import sys
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 TASKS = ["U1", "U2", "U3", "U4", "U5", "U6"]
 
 
-@dataclass
-class Observation:
-    participant_id: str
-    task_id: str
-    independent: bool
-    hints: int
-    time_sec: float
-    located_correct: bool
-    errors: int
-    notes: str
+def required_passes(n_participants: int) -> int:
+    """80% threshold rounded up: 6->5, 7->6, 8->7."""
+    return math.ceil(0.8 * n_participants)
 
 
-def load(path: Path, *, report_mode: bool = False) -> tuple[list[Observation], bool]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    synthetic = bool(lines and lines[0].strip() == "# SYNTHETIC")
-    if synthetic:
-        if report_mode:
-            raise ValueError("合成样例不能用于 --report 输出")
-        lines = lines[1:]
-    rows = []
-    for row in csv.DictReader(lines):
-        rows.append(
-            Observation(
-                participant_id=row["participant_id"].strip(),
-                task_id=row["task_id"].strip().upper(),
-                independent=row["independent"].strip().lower() == "true",
-                hints=int(row["hints"] or 0),
-                time_sec=float(row["time_sec"] or 0),
-                located_correct=row["located_correct"].strip().lower() == "true",
-                errors=int(row["errors"] or 0),
-                notes=row["notes"].strip(),
-            )
-        )
-    return rows, synthetic
+def analyze_csv_text(raw_text: str, report_mode: bool = False) -> dict[str, Any]:
+    lines = raw_text.splitlines()
+    is_synthetic = bool(lines and lines[0].strip().startswith("# SYNTHETIC"))
+    if report_mode and is_synthetic:
+        raise ValueError("拒绝生成正式报告：输入文件带有 # SYNTHETIC 合成测试标记，请使用真实受试者数据。")
 
+    filtered_lines = [ln for ln in lines if not ln.strip().startswith("#") and ln.strip()]
+    reader = csv.DictReader(io.StringIO("\n".join(filtered_lines)))
+    rows = list(reader)
 
-def analyze(rows: list[Observation]) -> dict:
-    participant_ids = sorted({row.participant_id for row in rows})
-    count = len(participant_ids)
-    if count < 6:
-        raise ValueError("参与者不足 6 人，不给出通过结论")
-    required = math.ceil(count * 0.8)
-    tasks = {}
-    for task in TASKS:
-        task_rows = [row for row in rows if row.task_id == task]
-        completed = sum(row.independent and row.hints == 0 and row.time_sec <= 180 for row in task_rows)
-        tasks[task] = {
-            "completed": completed,
-            "total": count,
-            "rate": completed / count,
-            "median_time": statistics.median([row.time_sec for row in task_rows]) if task_rows else None,
-            "passed": completed >= required,
+    participants = sorted({r["participant_id"].strip() for r in rows if r.get("participant_id", "").strip()})
+    n = len(participants)
+    if n < 6:
+        raise ValueError(f"参与者人数不足：当前仅 {n} 人，至少需要 6 名真实参与者才能给出可用性结论。")
+
+    threshold = required_passes(n)
+    task_stats: dict[str, dict[str, Any]] = {}
+
+    for tid in TASKS:
+        t_rows = [r for r in rows if r.get("task_id", "").strip() == tid]
+        indep_count = 0
+        times: list[float] = []
+        errors_total = 0
+        u3_located_within_30s = 0
+
+        for r in t_rows:
+            time_sec = float(r.get("time_sec", "0") or 0)
+            hints = int(r.get("hints", "0") or 0)
+            indep_flag = str(r.get("independent", "")).strip().lower() in ("1", "true", "yes", "y")
+            located_flag = str(r.get("located_correct", "")).strip().lower() in ("1", "true", "yes", "y")
+            err_cnt = int(r.get("errors", "0") or 0)
+
+            # Independent completion (§12.4.2): <= 180s AND hints == 0 AND independent flag true
+            is_indep = indep_flag and hints == 0 and time_sec <= 180.0
+            if is_indep:
+                indep_count += 1
+            times.append(time_sec)
+            errors_total += err_cnt
+
+            if tid == "U3" and located_flag and time_sec <= 30.0:
+                u3_located_within_30s += 1
+
+        median_time = round(statistics.median(times), 1) if times else 0.0
+        rate = indep_count / n
+        passed = indep_count >= threshold
+
+        stat: dict[str, Any] = {
+            "task_id": tid,
+            "participants": n,
+            "independent_count": indep_count,
+            "independent_rate": rate,
+            "required_count": threshold,
+            "median_time_sec": median_time,
+            "total_errors": errors_total,
+            "passed": passed,
         }
-    u3_rows = [row for row in rows if row.task_id == "U3"]
-    located = sum(row.located_correct and row.time_sec <= 30 for row in u3_rows)
+        if tid == "U3":
+            stat["located_30s_count"] = u3_located_within_30s
+            stat["located_30s_rate"] = u3_located_within_30s / n
+            stat["located_30s_passed"] = u3_located_within_30s >= threshold
+        task_stats[tid] = stat
+
+    u3_loc_ok = bool(task_stats["U3"].get("located_30s_passed", False))
+    overall_passed = all(s["passed"] for s in task_stats.values()) and u3_loc_ok
+
     return {
-        "participants": count,
-        "required": required,
-        "tasks": tasks,
-        "u3_located": located,
-        "u3_rate": located / count,
-        "u3_passed": located >= required,
-        "passed": all(item["passed"] for item in tasks.values()) and located >= required,
+        "is_synthetic": is_synthetic,
+        "participants": n,
+        "required_passes": threshold,
+        "tasks": task_stats,
+        "u3_30s_passed": u3_loc_ok,
+        "overall_passed": overall_passed,
     }
 
 
-def render(result: dict, *, synthetic: bool = False) -> str:
-    marker = "SYNTHETIC SAMPLE\n\n" if synthetic else ""
+def render_markdown_summary(summary: dict[str, Any]) -> str:
+    n = summary["participants"]
+    req = summary["required_passes"]
     lines = [
-        f"{marker}## 可用性结果",
+        f"### 可用性测试统计结果（N = {n}，通过线 ≥ {req}/{n} 即 80%）",
         "",
-        f"- 参与者：{result['participants']} 人",
-        f"- 每任务通过人数要求：{result['required']} 人",
-        "",
-        "| 任务 | 独立完成 | 完成率 | 中位用时 | 结果 |",
-        "| --- | ---: | ---: | ---: | --- |",
+        "| 任务 | 独立完成人数 | 独立完成率 | 中位用时 (s) | 错误总数 | 是否达标 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
-    for task, item in result["tasks"].items():
-        median = f"{item['median_time']:.1f}s" if item["median_time"] is not None else "—"
+    for tid in TASKS:
+        st = summary["tasks"][tid]
+        verdict = "达标" if st["passed"] else "未达标"
         lines.append(
-            f"| {task} | {item['completed']} / {item['total']} | "
-            f"{item['rate'] * 100:.1f}% | {median} | "
-            f"{'达到' if item['passed'] else '未达到'} |"
+            f"| {tid} | {st['independent_count']}/{n} | {st['independent_rate']*100:.1f}% | "
+            f"{st['median_time_sec']:.1f} | {st['total_errors']} | {verdict} |"
         )
+    u3 = summary["tasks"]["U3"]
+    u3_verdict = "达标" if summary["u3_30s_passed"] else "未达标"
     lines.extend(
         [
             "",
-            (
-                f"- U3 30 秒内正确定位：{result['u3_located']} / "
-                f"{result['participants']} ({result['u3_rate'] * 100:.1f}%)"
-            ),
-            f"- 总体：{'达到通过线' if result['passed'] else '未达到通过线'}",
-            "",
+            f"- **U3 30 秒内定位证据达标率：** {u3['located_30s_count']}/{n}（{u3['located_30s_rate']*100:.1f}%）— {u3_verdict}",
+            f"- **总体结论：** {'全部指标达标' if summary['overall_passed'] else '存在未达标项，需按复盘意见整改'}",
         ]
     )
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="汇总 PaperBridge 可用性观察表")
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--report", action="store_true")
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Analyze PaperBridge usability CSV")
+    parser.add_argument("csv_path", nargs="?", default=str(Path(__file__).with_name("observation_sheet.csv")))
+    parser.add_argument("--report", action="store_true", help="Strict report mode (rejects # SYNTHETIC)")
+    args = parser.parse_args(argv)
+
+    raw = Path(args.csv_path).read_text(encoding="utf-8")
     try:
-        rows, synthetic = load(args.input, report_mode=args.report)
-        print(render(analyze(rows), synthetic=synthetic))
-    except (ValueError, KeyError, OSError, csv.Error) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 1
+        summary = analyze_csv_text(raw, report_mode=args.report)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    print(render_markdown_summary(summary))
     return 0
 
 

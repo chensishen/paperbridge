@@ -1,46 +1,85 @@
+"""Environment-driven application configuration."""
+
 from __future__ import annotations
 
+import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+logger = logging.getLogger("paperbridge.config")
 
-load_dotenv(override=False)
+DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+    "http://127.0.0.1:8766",
+    "http://localhost:8766",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
 
 
-def _flag(name: str) -> bool:
-    return os.getenv(name, "").strip() == "1"
+def parse_allowed_origins(raw: str) -> tuple[str, ...]:
+    """Parse comma-separated exact origins (scheme://host[:port]), rejecting wildcards and paths."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return DEFAULT_ALLOWED_ORIGINS
+
+    origins: list[str] = []
+    seen: set[str] = set()
+    for part in cleaned.split(","):
+        candidate = part.strip().rstrip("/")
+        if not candidate:
+            continue
+        if "*" in candidate:
+            logger.warning("Ignoring wildcard CORS origin entry in PB_ALLOWED_ORIGINS")
+            continue
+        parsed = urlparse(candidate)
+        if (
+            parsed.scheme.lower() not in ("http", "https")
+            or not parsed.netloc
+            or parsed.path
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            logger.warning("Ignoring malformed CORS origin entry in PB_ALLOWED_ORIGINS")
+            continue
+        exact = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+        if exact not in seen:
+            seen.add(exact)
+            origins.append(exact)
+    return tuple(origins)
 
 
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
     provider: str
+    api_format: str
     openai_base_url: str
-    openai_api_key: str
+    openai_api_key: str = field(repr=False)
     openai_model: str
+    anthropic_base_url: str
+    anthropic_api_key: str = field(repr=False)
+    anthropic_model: str
+    gemini_base_url: str
+    gemini_api_key: str = field(repr=False)
+    gemini_model: str
     max_pdf_mb: int
     max_pages: int
-    fixed_now: str | None
-    test_hooks: bool
     confirm_chars: int
-
-    @classmethod
-    def from_env(cls) -> Settings:
-        data_dir = Path(os.getenv("PB_DATA_DIR", "./data")).expanduser().resolve()
-        return cls(
-            data_dir=data_dir,
-            provider=os.getenv("PB_PROVIDER", "mock").strip().lower(),
-            openai_base_url=os.getenv("PB_OPENAI_BASE_URL", "").strip(),
-            openai_api_key=os.getenv("PB_OPENAI_API_KEY", "").strip(),
-            openai_model=os.getenv("PB_OPENAI_MODEL", "").strip(),
-            max_pdf_mb=int(os.getenv("PB_MAX_PDF_MB", "20")),
-            max_pages=int(os.getenv("PB_MAX_PAGES", "200")),
-            fixed_now=os.getenv("PB_FIXED_NOW") or None,
-            test_hooks=_flag("PB_TEST_HOOKS"),
-            confirm_chars=int(os.getenv("PB_CONFIRM_CHARS", "50000")),
-        )
+    test_hooks: bool
+    serve_static: bool
+    model_timeout_sec: float = 55.0
+    allowed_origins: tuple[str, ...] = DEFAULT_ALLOWED_ORIGINS
+    llm_password: str = field(default="", repr=False)
+    llm_token_ttl_sec: int = 1800
+    trust_proxy: bool = False
+    static_dir: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -51,14 +90,69 @@ class Settings:
         return self.data_dir / "papers"
 
     @property
-    def temp_dir(self) -> Path:
-        return self.data_dir / "tmp"
+    def max_pdf_bytes(self) -> int:
+        return self.max_pdf_mb * 1024 * 1024
 
-    @property
-    def provider_configured(self) -> bool:
-        return self.provider == "mock" or (
-            self.provider == "fake_cloud" and self.test_hooks
-        ) or (
-            self.provider == "openai_compat"
-            and bool(self.openai_base_url and self.openai_api_key and self.openai_model)
-        )
+
+def load_settings() -> Settings:
+    data_dir = Path(os.environ.get("PB_DATA_DIR", "./data")).resolve()
+    provider = os.environ.get("PB_PROVIDER", "mock").strip().lower() or "mock"
+    api_format = os.environ.get("PB_API_FORMAT", "auto").strip().lower() or "auto"
+
+    openai_base = (
+        os.environ.get("PB_OPENAI_BASE_URL", "").strip()
+        or os.environ.get("PB_API_BASE_URL", "").strip()
+    )
+    openai_key = (
+        os.environ.get("PB_OPENAI_API_KEY", "").strip()
+        or os.environ.get("PB_API_KEY", "").strip()
+    )
+    openai_model = (
+        os.environ.get("PB_OPENAI_MODEL", "").strip()
+        or os.environ.get("PB_MODEL", "").strip()
+    )
+
+    anthropic_base = os.environ.get("PB_ANTHROPIC_BASE_URL", "").strip() or openai_base
+    anthropic_key = os.environ.get("PB_ANTHROPIC_API_KEY", "").strip() or openai_key
+    anthropic_model = os.environ.get("PB_ANTHROPIC_MODEL", "").strip() or openai_model
+
+    gemini_base = os.environ.get("PB_GEMINI_BASE_URL", "").strip() or openai_base
+    gemini_key = os.environ.get("PB_GEMINI_API_KEY", "").strip() or openai_key
+    gemini_model = os.environ.get("PB_GEMINI_MODEL", "").strip() or openai_model
+
+    max_pdf_mb = int(os.environ.get("PB_MAX_PDF_MB", "20") or "20")
+    max_pages = int(os.environ.get("PB_MAX_PAGES", "200") or "200")
+    confirm_chars = int(os.environ.get("PB_CONFIRM_CHARS", "50000") or "50000")
+    test_hooks = os.environ.get("PB_TEST_HOOKS", "").strip() == "1"
+    serve_static = os.environ.get("PB_SERVE_STATIC", "").strip() == "1"
+    model_timeout_sec = float(os.environ.get("PB_MODEL_TIMEOUT_SEC", "55") or "55")
+    allowed_origins = parse_allowed_origins(os.environ.get("PB_ALLOWED_ORIGINS", ""))
+    llm_password = os.environ.get("PB_LLM_PASSWORD", "").strip()
+    raw_ttl = os.environ.get("PB_LLM_TOKEN_TTL_SEC", "1800").strip() or "1800"
+    llm_token_ttl_sec = max(1, int(raw_ttl))
+    trust_proxy = os.environ.get("PB_TRUST_PROXY", "").strip() == "1"
+
+    return Settings(
+        data_dir=data_dir,
+        provider=provider,
+        api_format=api_format,
+        openai_base_url=openai_base,
+        openai_api_key=openai_key,
+        openai_model=openai_model,
+        anthropic_base_url=anthropic_base,
+        anthropic_api_key=anthropic_key,
+        anthropic_model=anthropic_model,
+        gemini_base_url=gemini_base,
+        gemini_api_key=gemini_key,
+        gemini_model=gemini_model,
+        max_pdf_mb=max_pdf_mb,
+        max_pages=max_pages,
+        confirm_chars=confirm_chars,
+        test_hooks=test_hooks,
+        serve_static=serve_static,
+        model_timeout_sec=model_timeout_sec,
+        allowed_origins=allowed_origins,
+        llm_password=llm_password,
+        llm_token_ttl_sec=llm_token_ttl_sec,
+        trust_proxy=trust_proxy,
+    )

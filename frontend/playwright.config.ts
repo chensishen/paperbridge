@@ -1,41 +1,39 @@
 import { defineConfig, devices } from "@playwright/test";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const chrome =
-  process.platform === "darwin"
-    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    : undefined;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const venvUvicorn = path.resolve(repoRoot, "backend", ".venv", "bin", "uvicorn");
+const e2eDataDir = path.resolve(repoRoot, "data", "e2e-default");
 
 export default defineConfig({
   testDir: "./e2e",
+  snapshotPathTemplate: "{testDir}/__screenshots__/{arg}{ext}",
   fullyParallel: false,
   workers: 1,
-  timeout: 45_000,
-  expect: { timeout: 8_000 },
+  retries: 0,
+  timeout: 60_000,
   use: {
     baseURL: "http://127.0.0.1:8766",
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-    colorScheme: "light",
-    reducedMotion: "reduce",
     trace: "retain-on-failure",
-    screenshot: "only-on-failure",
-    launchOptions: chrome ? { executablePath: chrome } : {},
   },
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
+      use: { ...devices["Desktop Chrome"] },
     },
   ],
   webServer: {
-    command:
-      "cd .. && PB_DATA_DIR=$(mktemp -d /tmp/paperbridge-e2e.XXXXXX) " +
-      "PB_PROVIDER=mock PB_TEST_HOOKS=1 PB_FIXED_NOW=2026-11-24T10:00:00Z " +
-      ".venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8766",
+    command: `${venvUvicorn} app.main:app --app-dir ${path.resolve(repoRoot, "backend")} --host 127.0.0.1 --port 8766`,
     url: "http://127.0.0.1:8766/api/health",
-    reuseExistingServer: true,
-    timeout: 120_000,
+    reuseExistingServer: false,
+    env: {
+      PB_DATA_DIR: e2eDataDir,
+      PB_PROVIDER: "mock",
+      PB_TEST_HOOKS: "1",
+      PB_SERVE_STATIC: "1",
+      PB_FIXED_NOW: "2026-11-24T10:00:00Z",
+    },
   },
-  snapshotPathTemplate:
-    "{testDir}/__screenshots__/{testFilePath}/{arg}{ext}",
 });

@@ -1,3 +1,5 @@
+"""ModelAdapter protocol and shared data structures (§6.3)."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,15 +27,17 @@ class AnswerResult:
 
 @dataclass
 class RemoteDeletionResult:
-    status: str
+    status: str  # 'pending' | 'confirmed' | 'failed'
     reference: str | None
     error: str | None = None
 
 
 class ModelAdapter(Protocol):
     name: str
+    api_format: str
     is_cloud: bool
     model: str | None
+    configured: bool
     supports_remote_deletion: bool
 
     async def rewrite_query(self, question: str) -> list[str]: ...

@@ -1,87 +1,90 @@
+"""SQLite database management, FTS5 verification, and serialized write lock."""
+
 from __future__ import annotations
 
+import importlib.resources
 import sqlite3
 import threading
-from collections.abc import Iterator
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Iterator
 
-from .config import Settings
-
-_write_lock = threading.RLock()
-
-
-def get_settings() -> Settings:
-    from .main import settings
-
-    return settings
+SCHEMA_VERSION = 1
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
-    db_path = path or get_settings().db_path
-    conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
-    return conn
-
-
-def check_fts5(conn: sqlite3.Connection | None = None) -> bool:
-    owned = conn is None
-    conn = conn or sqlite3.connect(":memory:")
+def load_schema_sql() -> str:
+    """Load schema.sql from installed package data or local source tree."""
     try:
-        conn.execute("CREATE VIRTUAL TABLE fts_check USING fts5(value)")
-        conn.execute("DROP TABLE fts_check")
+        res = importlib.resources.files("app").joinpath("schema.sql")
+        if res.is_file():
+            return res.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    return SCHEMA_PATH.read_text(encoding="utf-8")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def check_fts5_support() -> bool:
+    """Verify sqlite3 build supports FTS5."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(x)")
         return True
     except sqlite3.OperationalError:
         return False
     finally:
-        if owned:
+        conn.close()
+
+
+class Database:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._write_lock = threading.RLock()
+
+    def connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    def initialize(self) -> None:
+        if not check_fts5_support():
+            raise RuntimeError(
+                "当前 Python 的 sqlite3 未启用 FTS5 扩展，PaperBridge 需要 SQLite FTS5 支持才能启动。"
+            )
+        with self.write_tx() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                schema_sql = load_schema_sql()
+                conn.executescript(schema_sql)
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @contextmanager
+    def read_conn(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
             conn.close()
 
-
-def init_db(settings: Settings) -> None:
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    settings.papers_dir.mkdir(parents=True, exist_ok=True)
-    settings.temp_dir.mkdir(parents=True, exist_ok=True)
-    with connect(settings.db_path) as conn:
-        if not check_fts5(conn):
-            raise RuntimeError("SQLite 未启用 FTS5；请安装带 FTS5 支持的 SQLite。")
-        schema_path = Path(__file__).with_name("schema.sql")
-        conn.executescript(schema_path.read_text(encoding="utf-8"))
-
-
-@contextmanager
-def transaction() -> Iterator[sqlite3.Connection]:
-    with _write_lock:
-        with connect() as conn:
+    @contextmanager
+    def write_tx(self) -> Iterator[sqlite3.Connection]:
+        with self._write_lock:
+            conn = self.connect()
             try:
-                conn.execute("BEGIN IMMEDIATE")
                 yield conn
                 conn.commit()
             except Exception:
                 conn.rollback()
                 raise
-
-
-def fetch_one(sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
-    with connect() as conn:
-        row = conn.execute(sql, params).fetchone()
-        return dict(row) if row else None
-
-
-def fetch_all(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    with connect() as conn:
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
-
-
-def execute(sql: str, params: tuple[Any, ...] = ()) -> None:
-    with transaction() as conn:
-        conn.execute(sql, params)
-
-
-def execute_many(sql: str, rows: list[tuple[Any, ...]]) -> None:
-    with transaction() as conn:
-        conn.executemany(sql, rows)
+            finally:
+                conn.close()

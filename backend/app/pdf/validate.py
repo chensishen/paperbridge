@@ -1,51 +1,98 @@
+"""Pre-import PDF validation (checks 1–5 in §5.1)."""
+
 from __future__ import annotations
 
-import hashlib
-from pathlib import Path
+import pymupdf as fitz
 
-import fitz
-
-from ..config import Settings
-from ..errors import ERROR_MESSAGES, AppError
+from app.errors import AppError
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def validate_pdf_precheck(data: bytes, max_pdf_bytes: int, max_pages: int) -> fitz.Document:
+    """Validate PDF bytes against checks 1–5 in exact §5.1 order and return open Document.
 
+    Caller must close the returned Document when done.
+    """
+    # 1. File size > PB_MAX_PDF_MB -> 413 FILE_TOO_LARGE
+    if len(data) > max_pdf_bytes:
+        max_mb = max_pdf_bytes // (1024 * 1024)
+        raise AppError(
+            "FILE_TOO_LARGE",
+            f"文件过大：已超过 {max_mb} MB 上限，请压缩或拆分 PDF 后再导入。",
+            status_code=413,
+            details={"max_bytes": max_pdf_bytes},
+        )
 
-def validate_pdf(path: Path, settings: Settings) -> tuple[fitz.Document, dict]:
-    size = path.stat().st_size
-    if size > settings.max_pdf_mb * 1024 * 1024:
-        raise AppError("FILE_TOO_LARGE", ERROR_MESSAGES["FILE_TOO_LARGE"], 413)
-    with path.open("rb") as stream:
-        if stream.read(5) != b"%PDF-":
-            raise AppError("NOT_A_PDF", ERROR_MESSAGES["NOT_A_PDF"], 415)
+    # 2. Header magic %PDF- -> 415 NOT_A_PDF
+    if len(data) < 5 or data[:5] != b"%PDF-":
+        raise AppError(
+            "NOT_A_PDF",
+            "文件格式无效：所选文件不是有效的 PDF 文档，请选择标准 .pdf 文件。",
+            status_code=415,
+        )
+
+    # 3. PyMuPDF open & truncation/structure integrity -> 422 PDF_CORRUPT
+    if b"%%EOF" not in data[-4096:]:
+        raise AppError(
+            "PDF_CORRUPT",
+            "PDF 文件不完整或已截断损坏（缺少文件尾标记），请重新获取完整文件后再试。",
+            status_code=422,
+        )
+
+    fitz.TOOLS.mupdf_warnings(reset=True)
     try:
-        doc = fitz.open(path)
+        doc = fitz.open(stream=data, filetype="pdf")
     except Exception as exc:
-        raise AppError("PDF_CORRUPT", ERROR_MESSAGES["PDF_CORRUPT"], 422) from exc
-    if doc.is_repaired:
-        doc.close()
-        raise AppError("PDF_CORRUPT", ERROR_MESSAGES["PDF_CORRUPT"], 422)
-    if doc.needs_pass:
-        doc.close()
-        raise AppError("PDF_ENCRYPTED", ERROR_MESSAGES["PDF_ENCRYPTED"])
-    if doc.page_count > settings.max_pages:
-        doc.close()
-        raise AppError("TOO_MANY_PAGES", ERROR_MESSAGES["TOO_MANY_PAGES"])
+        raise AppError(
+            "PDF_CORRUPT",
+            "PDF 文件已损坏或无法解析，请重新获取完整文件后再试。",
+            status_code=422,
+        ) from exc
 
-    low_text_pages = 0
-    for page in doc:
-        if len(page.get_text("text").strip()) < 100:
-            low_text_pages += 1
-    if doc.page_count and low_text_pages / doc.page_count >= 0.5:
+    warnings_text = fitz.TOOLS.mupdf_warnings() or ""
+    if "non-page object in page tree" in warnings_text:
         doc.close()
         raise AppError(
-            "SCANNED_PDF_UNSUPPORTED",
-            ERROR_MESSAGES["SCANNED_PDF_UNSUPPORTED"],
+            "PDF_CORRUPT",
+            "PDF 页面树结构已损坏，请重新下载完整文档后再试。",
+            status_code=422,
         )
-    return doc, {"sha256": sha256_file(path), "size": size, "pages": doc.page_count}
+
+    try:
+        # 4. Encrypted -> 422 PDF_ENCRYPTED
+        if doc.needs_pass:
+            doc.close()
+            raise AppError(
+                "PDF_ENCRYPTED",
+                "该 PDF 文件受密码保护，请先解除密码加密后再导入。",
+                status_code=422,
+            )
+
+        page_count = doc.page_count
+        if page_count <= 0:
+            doc.close()
+            raise AppError(
+                "PDF_CORRUPT",
+                "PDF 文件不包含任何有效页面，请检查文件是否完整。",
+                status_code=422,
+            )
+
+        # 5. Page count > PB_MAX_PAGES -> 422 TOO_MANY_PAGES
+        if page_count > max_pages:
+            doc.close()
+            raise AppError(
+                "TOO_MANY_PAGES",
+                f"PDF 页数过多（共 {page_count} 页，上限 {max_pages} 页），请仅保留正文相关部分后再导入。",
+                status_code=422,
+                details={"page_count": page_count, "max_pages": max_pages},
+            )
+    except AppError:
+        raise
+    except Exception as exc:
+        doc.close()
+        raise AppError(
+            "PDF_CORRUPT",
+            "PDF 文件结构损坏，无法读取页面信息，请更换正常文件后重试。",
+            status_code=422,
+        ) from exc
+
+    return doc

@@ -1,318 +1,733 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
-  FilePlus2,
-  Files,
-  LockKeyhole,
-  ScanText,
-  WifiOff,
-} from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent } from "react";
-import { api } from "./api/client";
-import { AssistantPanel } from "./components/AssistantPanel";
+  AnchorObject,
+  createNoteApi,
+  deleteNoteApi,
+  grantConsentApi,
+  listNotesApi,
+  patchNoteApi,
+} from "./api/client";
+import { AiAssistantPane } from "./components/AiAssistantPane";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ConsentDialog } from "./components/ConsentDialog";
+import { ExportPreview } from "./components/ExportPreview";
 import { ImportDialog } from "./components/ImportDialog";
-import { PdfReader } from "./components/PdfReader";
+import { MarkPopover } from "./components/MarkPopover";
+import { MtConsentDialog } from "./components/MtConsentDialog";
+import { clearNoteDraft, NotesController, NotesPanel } from "./components/NotesPanel";
+import { Reader, ReaderHandle } from "./components/Reader";
+import { SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import { currentChapter, useAppStore } from "./store/useAppStore";
+import { TranslatedPdfPane, TranslatedPdfPaneHandle } from "./components/TranslatedPdfPane";
+import { UnlockDialog } from "./components/UnlockDialog";
+import { useAiAssistant } from "./hooks/useAiAssistant";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { useLlmAccess } from "./hooks/useLlmAccess";
+import { usePaperWorkspace } from "./hooks/usePaperWorkspace";
+import { useReaderNavigation } from "./hooks/useReaderNavigation";
+import { computeBreakpoint, LeftTab, useAppStore } from "./store/appStore";
 
-export function App() {
-  const paper = useAppStore((state) => state.paper);
-  const papers = useAppStore((state) => state.papers);
-  const flatChapters = useAppStore((state) => state.flatChapters);
-  const reading = useAppStore((state) => state.reading);
-  const selectionAnchor = useAppStore((state) => state.selectionAnchor);
-  const selectionUnresolved = useAppStore((state) => state.selectionUnresolved);
-  const provider = useAppStore((state) => state.provider);
-  const sidebarOpen = useAppStore((state) => state.sidebarOpen);
-  const assistantOpen = useAppStore((state) => state.assistantOpen);
-  const online = useAppStore((state) => state.online);
-  const statusMessage = useAppStore((state) => state.statusMessage);
-  const hydrate = useAppStore((state) => state.hydrate);
-  const setScopes = useAppStore((state) => state.setScopes);
-  const setOnline = useAppStore((state) => state.setOnline);
-  const setStatus = useAppStore((state) => state.setStatus);
-  const setSelection = useAppStore((state) => state.setSelection);
-  const loadPaper = useAppStore((state) => state.loadPaper);
-  const setSidebarTab = useAppStore((state) => state.setSidebarTab);
-  const toggleSidebar = useAppStore((state) => state.toggleSidebar);
-  const toggleAssistant = useAppStore((state) => state.toggleAssistant);
-  const returnToPrevious = useAppStore((state) => state.returnToPrevious);
-  const setScale = useAppStore((state) => state.setScale);
-  const [importOpen, setImportOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const readerRef = useRef<HTMLDivElement>(null);
+export function App(): React.ReactElement {
+  const readerRef = useRef<ReaderHandle | null>(null);
+  const translatedPdfRef = useRef<TranslatedPdfPaneHandle | null>(null);
+  const pageInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const askInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const notesControllerRef = useRef<NotesController | null>(null);
 
-  useEffect(() => {
-    void hydrate();
-  }, [hydrate]);
+  const [showTranslatedPdf, setShowTranslatedPdf] = useState(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [readerEffectiveScale, setReaderEffectiveScale] = useState(1.0);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [showExportPreview, setShowExportPreview] = useState(false);
+  const [showPapersMenu, setShowPapersMenu] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [activeAnchorForAsk, setActiveAnchorForAsk] = useState<AnchorObject | null>(null);
+  const [pendingGuardedAction, setPendingGuardedAction] = useState<(() => void) | null>(null);
+  const [activeMarkPopover, setActiveMarkPopover] = useState<{
+    noteId: string;
+    rect: { top: number; left: number; bottom: number };
+  } | null>(null);
 
-  useEffect(() => {
-    if (!statusMessage) return;
-    const timeout = window.setTimeout(() => setStatus(""), 4000);
-    return () => window.clearTimeout(timeout);
-  }, [statusMessage, setStatus]);
+  const {
+    breakpoint,
+    leftCollapsed,
+    rightCollapsed,
+    singleKeyEnabled,
+    backendOffline,
+    liveAnnouncement,
+    inlineNavError,
+    currentPage,
+    selection,
+    setBreakpoint,
+    toggleLeftCollapsed,
+    toggleRightCollapsed,
+    setLeftCollapsed,
+    setRightCollapsed,
+    setLeftTab,
+    setSingleKeyEnabled,
+    setBackendOffline,
+    announce,
+    setInlineNavError,
+    setActiveHighlight,
+    setSelection,
+    setPinnedSelection,
+  } = useAppStore();
 
-  useEffect(() => {
-    if (!paper) return;
-    const chapter = currentChapter(flatChapters, reading.page);
-    const timeout = window.setTimeout(() => {
-      void api
-        .scopes(
-          paper.id,
-          chapter?.id ?? null,
-          selectionAnchor ? "ok" : selectionUnresolved ? "unresolved" : "none",
-          selectionAnchor?.paragraph_ids ?? [],
-        )
-        .then(setScopes)
-        .catch((error: unknown) =>
-          setStatus(error instanceof Error ? error.message : "范围可用性检查失败"),
-        );
-    }, 200);
-    return () => window.clearTimeout(timeout);
-  }, [paper, reading.page, selectionAnchor, selectionUnresolved, flatChapters, setScopes, setStatus]);
-
-  useEffect(() => {
-    if (online) return;
-    const interval = window.setInterval(async () => {
-      try {
-        await api.health();
-        setOnline(true);
-        await hydrate();
-      } catch {
-        // Keep the retry loop quiet until the local service returns.
-      }
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [online, hydrate, setOnline]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const state = useAppStore.getState();
-      const target = event.target as HTMLElement | null;
-      const typing =
-        target?.matches("input, textarea, select, [contenteditable='true']") ?? false;
-      const reader = document.getElementById("reader-region");
-      const readerFocused =
-        document.activeElement === reader || Boolean(reader?.contains(document.activeElement));
-
-      if (event.key === "Escape" && state.selectionAnchor) {
-        state.setSelection(null);
-        window.getSelection()?.removeAllRanges();
-        return;
-      }
-      if (event.altKey && event.code === "BracketLeft") {
-        event.preventDefault();
-        state.toggleSidebar();
-        return;
-      }
-      if (event.altKey && event.code === "BracketRight") {
-        event.preventDefault();
-        state.toggleAssistant();
-        return;
-      }
-      if (event.altKey && event.key === "ArrowLeft") {
-        event.preventDefault();
-        state.returnToPrevious();
-        return;
-      }
-      if (event.altKey && (event.key === "=" || event.key === "+")) {
-        event.preventDefault();
-        state.setScale(state.reading.scale + 0.1);
-        return;
-      }
-      if (event.altKey && event.key === "-") {
-        event.preventDefault();
-        state.setScale(state.reading.scale - 0.1);
-        return;
-      }
-      if (event.altKey && ["1", "2", "3"].includes(event.key)) {
-        event.preventDefault();
-        state.setSidebarTab(event.key === "1" ? "toc" : event.key === "2" ? "search" : "notes");
-        return;
-      }
-      if (event.altKey && event.key.toLowerCase() === "q") {
-        event.preventDefault();
-        state.toggleAssistant(true);
-        window.setTimeout(() => document.getElementById("ask-input")?.focus(), 30);
-        return;
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g") {
-        event.preventDefault();
-        document.getElementById("page-input")?.focus();
-        return;
-      }
-      const singleKeys = localStorage.getItem("pb:single-key") !== "false";
-      if (!singleKeys || typing) return;
-      if (event.key === "/" && !readerFocused) {
-        event.preventDefault();
-        document.getElementById("global-search")?.focus();
-      } else if (readerFocused && (event.key === "j" || event.key === "J" || event.key === "k" || event.key === "K")) {
-        event.preventDefault();
-        const paragraphs = Array.from(document.querySelectorAll<HTMLElement>(".paragraph-focus"));
-        const currentIndex = paragraphs.indexOf(document.activeElement as HTMLElement);
-        const direction = event.key.toLowerCase() === "j" ? 1 : -1;
-        const next = paragraphs[Math.max(0, Math.min(paragraphs.length - 1, currentIndex + direction))];
-        next?.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+  const runWithDraftGuard = useCallback((action: () => void) => {
+    if (notesControllerRef.current?.hasUnsavedDraft()) {
+      setPendingGuardedAction(() => action);
+    } else {
+      action();
+    }
   }, []);
 
-  const handlePageDrop = (event: DragEvent) => {
-    event.preventDefault();
-    setDragging(false);
-    setImportOpen(true);
+  useEffect(() => {
+    let prev = computeBreakpoint(window.innerWidth);
+    setBreakpoint(prev);
+    const onResize = () => {
+      const next = computeBreakpoint(window.innerWidth);
+      if (next !== prev) {
+        setBreakpoint(next, prev);
+        prev = next;
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [setBreakpoint]);
+
+  const onPaperSwitchedRef = useRef<() => void>(() => undefined);
+  const onNoPaperRef = useRef<() => void>(() => undefined);
+  const handleReparseResetSelection = useCallback(() => {
+    setSelection(null);
+    setPinnedSelection(null);
+    setActiveHighlight(null);
+  }, [setSelection, setPinnedSelection, setActiveHighlight]);
+  const handleCloseImportModal = useCallback(() => setShowImportModal(false), []);
+
+  const workspace = usePaperWorkspace({
+    runWithDraftGuard,
+    onPaperSwitched: useCallback(() => onPaperSwitchedRef.current(), []),
+    onNoPaper: useCallback(() => onNoPaperRef.current(), []),
+    onReparseResetSelection: handleReparseResetSelection,
+    onCloseImportModal: handleCloseImportModal,
+  });
+
+  const llmAccessState = useLlmAccess({
+    providerSettings: workspace.providerSettings,
+    onRefreshProvider: workspace.refreshProviderSettings,
+    onAnnounce: announce,
+  });
+
+  const nav = useReaderNavigation({
+    readerRef,
+    pageInputRef,
+    currentPaper: workspace.currentPaper,
+    chapters: workspace.chapters,
+    paragraphs: workspace.paragraphs,
+    activeAnchorForAsk,
+    runWithDraftGuard,
+  });
+
+  const ai = useAiAssistant({
+    currentPaper: workspace.currentPaper,
+    paragraphs: workspace.paragraphs,
+    providerSettings: workspace.providerSettings,
+    qaChapter: nav.qaChapter,
+    effectiveAnchor: nav.effectiveAnchor,
+    setActiveAnchorForAsk,
+    askInputRef,
+    notesControllerRef,
+    llmAccessState,
+    onRefreshProvider: workspace.refreshProviderSettings,
+    onAnswersUpdated: workspace.setAnswers,
+    onNotesUpdated: workspace.setNotes,
+  });
+
+  onPaperSwitchedRef.current = () => {
+    ai.resetAssistantForPaper();
+    nav.resetTocSelection();
+  };
+  onNoPaperRef.current = () => {
+    ai.resetAssistantForPaper();
+    nav.resetTocSelection();
+    setShowTranslatedPdf(false);
+    setShowTranslateMenu(false);
   };
 
+  useGlobalShortcuts({
+    readerRef,
+    pageInputRef,
+    searchInputRef,
+    askInputRef,
+    runWithDraftGuard,
+    onReturnToOriginalPosition: nav.handleReturnToOriginalPosition,
+  });
+
+  const handleSyncTranslatedScroll = useCallback((top: number) => {
+    translatedPdfRef.current?.syncScrollTop(top);
+  }, []);
+  const handleSyncReaderScroll = useCallback((top: number) => {
+    readerRef.current?.syncScrollTop(top);
+  }, []);
+  const getReaderScrollTop = useCallback(() => readerRef.current?.getScrollTop() ?? 0, []);
+
+  const runningCount = ai.trackedJobs.filter(
+    (t) => t.job.status === "queued" || t.job.status === "running"
+  ).length;
+  const collapsedBadgeText =
+    runningCount > 0
+      ? `${runningCount} 进行中`
+      : ai.assistantUnseen === "failed"
+        ? "失败"
+        : ai.assistantUnseen === "new"
+          ? "新回答"
+          : null;
+
   return (
-    <div className="app-shell">
-      <a className="global-skip" href="#main-workspace">
-        跳到主要内容
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", width: "100vw", overflow: "hidden" }}>
+      <a href="#pb-reader-scroll" className="pb-skip-link">
+        跳到阅读区
       </a>
-      <TopBar onImport={() => setImportOpen(true)} onSettings={() => setSettingsOpen(true)} />
-      {!online ? (
-        <div className="connection-banner" role="status">
-          <WifiOff size={15} aria-hidden="true" />
-          与本地服务失去连接，正在重试
-        </div>
-      ) : null}
-      {paper ? (
-        <main
-          id="main-workspace"
-          className={`workspace ${sidebarOpen ? "sidebar-open" : "sidebar-closed"} ${
-            assistantOpen ? "assistant-open" : "assistant-closed"
-          }`}
-          onDrop={handlePageDrop}
+
+      <div aria-live="polite" data-testid="pb-live-region" className="pb-sr-only">
+        {liveAnnouncement}
+      </div>
+
+      {backendOffline && (
+        <div
+          role="status"
+          data-testid="pb-offline-banner"
+          style={{
+            background: "var(--pb-warn-bg)",
+            color: "var(--pb-warn)",
+            borderBottom: "1px solid var(--pb-warn)",
+            padding: "6px 14px",
+            fontSize: "0.84rem",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "8px",
+            flexShrink: 0,
+          }}
         >
-          <Sidebar />
-          <div className="reader-column">
-            <PdfReader readerRef={readerRef} />
-          </div>
-          <AssistantPanel />
+          <span>与本地服务失去连接，正在重试</span>
           <button
             type="button"
-            className="drawer-scrim"
-            aria-label="关闭侧栏"
-            tabIndex={-1}
-            onClick={() => {
-              if (window.innerWidth < 960) {
-                if (sidebarOpen) toggleSidebar(false);
-                if (assistantOpen) toggleAssistant(false);
-              }
+            onClick={() => void workspace.retryHealthNow()}
+            style={{
+              minHeight: "26px",
+              padding: "2px 10px",
+              borderRadius: "4px",
+              border: "1px solid var(--pb-warn)",
+              background: "var(--pb-surface)",
+              color: "var(--pb-warn)",
+              cursor: "pointer",
             }}
-          />
+          >
+            立即重试
+          </button>
+        </div>
+      )}
+
+      <TopBar
+        currentPaper={workspace.currentPaper}
+        papersList={workspace.papersList}
+        providerSettings={workspace.providerSettings}
+        llmAccess={llmAccessState.llmAccess}
+        llmUnlocked={llmAccessState.llmUnlocked}
+        authStatus={llmAccessState.authStatus}
+        breakpoint={breakpoint}
+        leftCollapsed={leftCollapsed}
+        rightCollapsed={rightCollapsed}
+        showPapersMenu={showPapersMenu}
+        showSettingsModal={showSettingsModal}
+        showTranslatedPdf={showTranslatedPdf}
+        showTranslateMenu={showTranslateMenu}
+        collapsedBadgeText={collapsedBadgeText}
+        assistantUnseen={ai.assistantUnseen}
+        pageInput={nav.pageInput}
+        pageInputRef={pageInputRef}
+        searchInputRef={searchInputRef}
+        readerRef={readerRef}
+        onToggleLeftCollapsed={toggleLeftCollapsed}
+        onToggleRightCollapsed={toggleRightCollapsed}
+        onSetRightCollapsed={setRightCollapsed}
+        onSetShowPapersMenu={setShowPapersMenu}
+        onOpenPaper={workspace.handleOpenPaper}
+        onOpenImport={() => runWithDraftGuard(() => setShowImportModal(true))}
+        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenUnlock={() => llmAccessState.openUnlockDialog()}
+        onRelockLlm={llmAccessState.relock}
+        onPageInputChange={nav.setPageInput}
+        onPageJumpSubmit={nav.handlePageJumpSubmit}
+        onExecuteSearch={() => void nav.executeSearch()}
+        onReturnToOriginalPosition={nav.handleReturnToOriginalPosition}
+        onSetShowTranslatedPdf={setShowTranslatedPdf}
+        onSetShowTranslateMenu={setShowTranslateMenu}
+      />
+
+      {selection && workspace.currentPaper && (
+        <SelectionToolbar
+          selection={selection}
+          translateEngine={ai.translateEngine}
+          llmDisabled={llmAccessState.llmDisabled}
+          onChangeTranslateEngine={ai.handleChangeTranslateEngine}
+          onAction={(act) => void ai.handleToolbarAction(act)}
+          onTranslateInline={ai.handleQuickTranslateSelection}
+          onCreateMark={async (annotation, inlineTr) => {
+            if (!selection.anchor || !workspace.currentPaper) return;
+            const anchor = selection.anchor;
+            try {
+              const created = await createNoteApi(workspace.currentPaper.id, {
+                anchor,
+                annotation,
+                ...(inlineTr
+                  ? {
+                      assist_text: inlineTr.text,
+                      assist_kind: "translation" as const,
+                      assist_meta: {
+                        scope_type: "selection",
+                        scope_label: `选中文本 · 第 ${anchor.page} 页`,
+                        language: "zh",
+                        provider: inlineTr.provider,
+                        demo: inlineTr.demo,
+                      },
+                    }
+                  : {}),
+              });
+              const updatedList = await listNotesApi(workspace.currentPaper.id);
+              workspace.setNotes(updatedList);
+              setSelection(null);
+              setPinnedSelection(null);
+              window.getSelection()?.removeAllRanges();
+              announce("已标记并保存到笔记，点击高亮可查看");
+              if (!useAppStore.getState().leftCollapsed && useAppStore.getState().leftTab === "notes") {
+                window.setTimeout(() => {
+                  notesControllerRef.current?.expandAndFocusNote(created.id);
+                }, 40);
+              }
+            } catch {
+              setInlineNavError("创建标记失败，请重试。");
+            }
+          }}
+          onClose={() => setSelection(null)}
+        />
+      )}
+
+      {inlineNavError && (
+        <div
+          role="alert"
+          data-testid="pb-inline-nav-error"
+          style={{
+            background: "var(--pb-danger-bg)",
+            color: "var(--pb-danger)",
+            borderBottom: "1px solid var(--pb-danger)",
+            padding: "6px 14px",
+            fontSize: "0.84rem",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexShrink: 0,
+          }}
+        >
+          <span>{inlineNavError}</span>
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => setInlineNavError(null)}
+            style={{
+              minHeight: "26px",
+              minWidth: "26px",
+              border: "none",
+              background: "transparent",
+              color: "var(--pb-danger)",
+              cursor: "pointer",
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {!workspace.currentPaper ? (
+        <main id="pb-reader-scroll" tabIndex={-1} style={{ flex: 1, overflowY: "auto", padding: "40px 16px" }}>
+          <div style={{ maxWidth: "640px", margin: "0 auto" }}>
+            <ImportDialog inline onImported={workspace.handleImported} />
+          </div>
         </main>
       ) : (
-        <main
-          id="main-workspace"
-          className="workspace workspace-empty"
-          onDragOver={(event) => {
-            event.preventDefault();
-            setDragging(true);
+        <div
+          data-testid="pb-workspace-body"
+          data-breakpoint={breakpoint}
+          style={{
+            flex: 1,
+            display: "flex",
+            position: "relative",
+            overflow: "hidden",
+            minHeight: 0,
           }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={handlePageDrop}
         >
-          <EmptyWorkspace
-            dragging={dragging}
-            papers={papers}
-            provider={provider}
-            onImport={() => setImportOpen(true)}
-            onOpen={(id) => void loadPaper(id)}
+          <div
+            data-testid="pb-left-column"
+            style={
+              breakpoint === "narrow"
+                ? {
+                    display: leftCollapsed ? "none" : "flex",
+                    position: "absolute",
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    width: "min(280px, 92vw)",
+                    zIndex: 60,
+                    boxShadow: "4px 0 18px rgba(0,0,0,0.22)",
+                  }
+                : {
+                    display: leftCollapsed ? "none" : "flex",
+                    width: "260px",
+                    flexShrink: 0,
+                    height: "100%",
+                  }
+            }
+          >
+            <Sidebar
+              chapters={workspace.chapters}
+              activeChapterId={nav.activeChapter?.id ?? null}
+              pageCount={workspace.currentPaper.page_count}
+              onSelectChapter={nav.handleSelectChapter}
+              onSelectSearchHit={nav.handleSelectSearchHit}
+              onRetrySearch={() => void nav.executeSearch()}
+              onSwitchTab={(tab: LeftTab) => {
+                if (tab === useAppStore.getState().leftTab) {
+                  setLeftCollapsed(false);
+                  return;
+                }
+                runWithDraftGuard(() => setLeftTab(tab));
+              }}
+              notesSlot={
+                <NotesPanel
+                  notes={workspace.notes}
+                  onNotesChanged={workspace.setNotes}
+                  onLocateNote={nav.handleLocateNote}
+                  onOpenExportPreview={() => setShowExportPreview(true)}
+                  onAnnounce={announce}
+                  onGuardAction={runWithDraftGuard}
+                  controllerRef={notesControllerRef}
+                />
+              }
+            />
+          </div>
+
+          <main
+            aria-label="主阅读区域"
+            data-testid="pb-center-column"
+            style={{
+              flex: 1,
+              minWidth: breakpoint === "wide" ? "480px" : 0,
+              minHeight: 0,
+              height: "100%",
+              display: "flex",
+              flexDirection: "row",
+              overflow: "hidden",
+            }}
+          >
+            <Reader
+              ref={readerRef}
+              paper={workspace.currentPaper}
+              initialSession={workspace.initialSession}
+              paragraphs={workspace.paragraphs}
+              notes={workspace.notes}
+              chapterScopeIds={nav.chapterScopeIds}
+              onSyncScrollTop={handleSyncTranslatedScroll}
+              onEffectiveScaleChange={setReaderEffectiveScale}
+              onClickMark={(note, rect) => {
+                setSelection(null);
+                setActiveMarkPopover({ noteId: note.id, rect });
+              }}
+              onDismissMark={() => setActiveMarkPopover(null)}
+              onOpenImport={() => setShowImportModal(true)}
+              onNetworkError={() => setBackendOffline(true)}
+              onNetworkRecovered={() => setBackendOffline(false)}
+            />
+
+            {showTranslatedPdf && (
+              <TranslatedPdfPane
+                ref={translatedPdfRef}
+                paper={workspace.currentPaper}
+                chapters={workspace.chapters}
+                activeChapterId={nav.qaChapter?.id ?? nav.activeChapter?.id ?? null}
+                paragraphs={workspace.paragraphs}
+                currentPage={currentPage}
+                scale={readerEffectiveScale}
+                providerSettings={workspace.providerSettings}
+                llmDisabled={llmAccessState.llmDisabled}
+                llmLocked={llmAccessState.llmLocked}
+                readingOrder={workspace.readingOrder}
+                reparsingPaper={workspace.reparsingPaper}
+                translateEngine={ai.translateEngine}
+                menuOpen={showTranslateMenu}
+                onCloseMenu={() => setShowTranslateMenu(false)}
+                onChangeTranslateEngine={ai.handleChangeTranslateEngine}
+                onReparsePaper={workspace.handleReparsePaper}
+                onEnsureLlmUnlocked={llmAccessState.ensureLlmUnlocked}
+                onHandleLlmApiError={llmAccessState.handleLlmApiError}
+                onLlmTokenExpired={llmAccessState.markTokenExpiredFromJob}
+                onEnsureMtConsent={ai.ensureMtConsent}
+                withCloudConsent={ai.withCloudConsent}
+                onSyncScrollTop={handleSyncReaderScroll}
+                getLeaderScrollTop={getReaderScrollTop}
+                onAnnounce={announce}
+                onClose={() => {
+                  setShowTranslateMenu(false);
+                  setShowTranslatedPdf(false);
+                }}
+              />
+            )}
+          </main>
+
+          <AiAssistantPane
+            breakpoint={breakpoint}
+            rightCollapsed={rightCollapsed}
+            paperFileMissing={workspace.currentPaper.file_missing}
+            providerSettings={workspace.providerSettings}
+            llmAccess={llmAccessState.llmAccess}
+            llmDisabled={llmAccessState.llmDisabled}
+            llmUnlocked={llmAccessState.llmUnlocked}
+            llmLocked={llmAccessState.llmLocked}
+            authStatus={llmAccessState.authStatus}
+            authNotice={llmAccessState.authNotice}
+            trackedJobs={ai.trackedJobs}
+            answers={workspace.answers}
+            scopes={ai.scopes}
+            selectedScope={ai.selectedScope}
+            explainLevel={ai.explainLevel}
+            answerLanguage={ai.answerLanguage}
+            askDraft={ai.askDraft}
+            activeChapter={nav.activeChapter}
+            selectedTocChapterId={nav.selectedTocChapterId}
+            askInputRef={askInputRef}
+            onAskDraftChange={ai.setAskDraft}
+            onSubmitAsk={ai.handleSubmitAsk}
+            onCancelJob={ai.handleCancelJob}
+            onRetryJob={ai.handleRetryJob}
+            onEditAndRetryJob={ai.handleEditAndRetryJob}
+            onDismissJob={ai.handleDismissJob}
+            onJumpToEvidence={nav.handleJumpToEvidence}
+            onSaveAnswerAsNote={(ans) => void ai.handleSaveAnswerAsNote(ans)}
+            onChangeScope={ai.setSelectedScope}
+            onChangeExplainLevel={ai.handleChangeExplainLevel}
+            onChangeAnswerLanguage={ai.handleChangeAnswerLanguage}
+            onOpenUnlock={() => llmAccessState.openUnlockDialog()}
+            onRelockLlm={llmAccessState.relock}
+            onSetLeftTab={setLeftTab}
+            onSetPinnedSelectionNull={() => setPinnedSelection(null)}
+            onSetTocFramedChapterId={nav.setTocFramedChapterId}
           />
-        </main>
+        </div>
       )}
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {statusMessage}
-      </div>
-      {statusMessage ? <div className="toast" role="status">{statusMessage}</div> : null}
-      {importOpen ? <ImportDialog onClose={() => setImportOpen(false)} /> : null}
-      {settingsOpen ? <SettingsPanel onClose={() => setSettingsOpen(false)} /> : null}
+
+      {activeMarkPopover &&
+        (() => {
+          const targetNote = workspace.notes.find((n) => n.id === activeMarkPopover.noteId);
+          if (!targetNote) return null;
+          return (
+            <MarkPopover
+              note={targetNote}
+              rect={activeMarkPopover.rect}
+              onSaveAnnotation={async (noteId, annotation) => {
+                const updated = await patchNoteApi(noteId, annotation);
+                workspace.setNotes((prev) => prev.map((x) => (x.id === noteId ? updated : x)));
+                announce("标记内容已更新");
+              }}
+              onDeleteMark={async (note) => {
+                await deleteNoteApi(note.id);
+                clearNoteDraft(note.id);
+                workspace.setNotes((prev) => prev.filter((x) => x.id !== note.id));
+                announce("已删除标记");
+              }}
+              onOpenInNotes={(noteId) => {
+                setLeftTab("notes");
+                window.setTimeout(() => {
+                  notesControllerRef.current?.expandAndFocusNote(noteId);
+                }, 40);
+              }}
+              onClose={() => setActiveMarkPopover(null)}
+            />
+          );
+        })()}
+
+      {showExportPreview && workspace.currentPaper && (
+        <ExportPreview
+          paperId={workspace.currentPaper.id}
+          notesCount={workspace.notes.length}
+          onClose={() => setShowExportPreview(false)}
+        />
+      )}
+
+      {llmAccessState.unlockDialogOpen && (
+        <UnlockDialog
+          reason={llmAccessState.unlockReason}
+          onUnlock={llmAccessState.unlockWithPassword}
+          onCancel={llmAccessState.closeUnlockDialog}
+        />
+      )}
+
+      {ai.pendingMtConsentReq && (
+        <MtConsentDialog
+          scopeLabel={ai.pendingMtConsentReq.scopeLabel}
+          paragraphCount={ai.pendingMtConsentReq.paragraphCount}
+          charCount={ai.pendingMtConsentReq.charCount}
+          onAllow={(mode) => ai.resolveMtConsent(true, mode)}
+          onDeny={() => ai.resolveMtConsent(false)}
+        />
+      )}
+
+      {ai.pendingConsentReq && workspace.providerSettings && (
+        <ConsentDialog
+          providerName={workspace.providerSettings.name}
+          modelName={workspace.providerSettings.model}
+          scopeLabel={ai.pendingConsentReq.scopeLabel}
+          paragraphCount={ai.pendingConsentReq.paragraphCount}
+          charCount={ai.pendingConsentReq.charCount}
+          onAllow={async (mode) => {
+            const req = ai.pendingConsentReq!;
+            ai.setPendingConsentReq(null);
+            await grantConsentApi(workspace.providerSettings!.name, mode);
+            await workspace.refreshProviderSettings();
+            await req.onAuthorized();
+          }}
+          onDeny={async () => {
+            const req = ai.pendingConsentReq!;
+            ai.setPendingConsentReq(null);
+            announce("已拒绝云端模型授权");
+            await req.onDenied();
+          }}
+        />
+      )}
+
+      {pendingGuardedAction && (
+        <ConfirmDialog
+          testId="pb-unsaved-draft-dialog"
+          title="存在未保存的批注修改"
+          description="当前笔记有尚未保存的批注内容，是否先保存再离开？"
+          onCancel={() => setPendingGuardedAction(null)}
+          actions={[
+            {
+              id: "continue",
+              label: "继续编辑",
+              variant: "secondary",
+              autoFocus: true,
+              onClick: () => setPendingGuardedAction(null),
+            },
+            {
+              id: "discard",
+              label: "放弃修改",
+              variant: "danger",
+              onClick: () => {
+                notesControllerRef.current?.discardActiveDraft();
+                const fn = pendingGuardedAction;
+                setPendingGuardedAction(null);
+                fn();
+              },
+            },
+            {
+              id: "save-and-leave",
+              label: "保存并离开",
+              variant: "primary",
+              onClick: async () => {
+                const ok = await notesControllerRef.current?.saveActiveDraft();
+                if (ok) {
+                  const fn = pendingGuardedAction;
+                  setPendingGuardedAction(null);
+                  fn();
+                } else {
+                  setPendingGuardedAction(null);
+                }
+              },
+            },
+          ]}
+        />
+      )}
+
+      {showImportModal && (
+        <ImportDialog onImported={workspace.handleImported} onClose={() => setShowImportModal(false)} />
+      )}
+
+      {showSettingsModal && (
+        <SettingsPanel
+          providerSettings={workspace.providerSettings}
+          llmAccess={llmAccessState.llmAccess}
+          llmUnlocked={llmAccessState.llmUnlocked}
+          authStatus={llmAccessState.authStatus}
+          authNotice={llmAccessState.authNotice}
+          expiresAt={llmAccessState.expiresAt}
+          papers={workspace.papersList}
+          currentPaper={workspace.currentPaper}
+          readingOrder={workspace.readingOrder}
+          reparsingPaper={workspace.reparsingPaper}
+          singleKeyEnabled={singleKeyEnabled}
+          onToggleSingleKey={setSingleKeyEnabled}
+          onReparsePaper={workspace.handleReparsePaper}
+          onRefreshProvider={workspace.refreshProviderSettings}
+          onUnlockWithPassword={llmAccessState.unlockWithPassword}
+          onRelockLlm={llmAccessState.relock}
+          mtSessionConsent={ai.mtSessionConsent}
+          onRevokeMtConsent={ai.revokeMtConsent}
+          onRequestDeletePaper={workspace.handleRequestDeletePaper}
+          onAnnounce={announce}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {workspace.deletePaperPreview && (
+        <ConfirmDialog
+          testId="pb-delete-paper-dialog"
+          title="确认删除论文"
+          description={
+            <div>
+              <p style={{ margin: "0 0 8px" }}>
+                即将永久清除论文 <strong>{workspace.deletePaperPreview.title}</strong> 的全部本地数据：
+              </p>
+              <ul style={{ margin: "0 0 8px", paddingLeft: "20px" }}>
+                <li>原始 PDF 文件</li>
+                <li>
+                  {workspace.deletePaperPreview.chapters_count} 个章节与{" "}
+                  {workspace.deletePaperPreview.paragraphs_count} 个段落
+                </li>
+                <li>{workspace.deletePaperPreview.notes_count} 条笔记</li>
+                <li>{workspace.deletePaperPreview.answers_count} 条 AI 回答</li>
+                <li>{workspace.deletePaperPreview.translations_count} 条译文</li>
+              </ul>
+              <p style={{ margin: 0, fontWeight: 600 }}>
+                云端发送记录：
+                {workspace.deletePaperPreview.sent_to_cloud
+                  ? `曾发送至云端提供方（${workspace.deletePaperPreview.cloud_provider}），删除后将同步发起云端删除请求。`
+                  : "从未发送到云端提供方。"}
+              </p>
+            </div>
+          }
+          onCancel={() => workspace.setDeletePaperPreview(null)}
+          actions={[
+            {
+              id: "cancel",
+              label: "取消",
+              variant: "secondary",
+              autoFocus: true,
+              onClick: () => workspace.setDeletePaperPreview(null),
+            },
+            {
+              id: "confirm-delete-paper",
+              label: "确认删除",
+              variant: "danger",
+              onClick: () => void workspace.handleConfirmDeletePaper(),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }
 
-function EmptyWorkspace({
-  dragging,
-  papers,
-  provider,
-  onImport,
-  onOpen,
-}: {
-  dragging: boolean;
-  papers: Array<{ id: string; title: string; page_count: number }>;
-  provider: { name: string; configured: boolean } | null;
-  onImport: () => void;
-  onOpen: (id: string) => void;
-}) {
-  return (
-    <section className={`empty-workspace ${dragging ? "dragging" : ""}`} aria-labelledby="empty-title">
-      <div className="empty-grid" aria-hidden="true" />
-      <div className="empty-content">
-        <span className="empty-brand-mark" aria-hidden="true">PB</span>
-        <div>
-          <p className="empty-eyebrow">本地优先 · 证据可回跳</p>
-          <h1 id="empty-title">把 AI 回答放回论文原文里</h1>
-          <p className="empty-lead">
-            导入文本型 PDF，围绕选中文本、当前章节或全文提问。每条引用都由本地后端核验，并可回到原文页码。
-          </p>
-        </div>
-        <button type="button" className="import-drop-card" onClick={onImport}>
-          <span className="import-icon">
-            <FilePlus2 size={26} aria-hidden="true" />
-          </span>
-          <span>
-            <strong>拖入 PDF 或点击选择文件</strong>
-            <small>最大 20 MB、200 页；原始文件与笔记默认只保存在本机</small>
-          </span>
-          <ArrowRight size={20} aria-hidden="true" />
-        </button>
-        <div className="proof-rail">
-          <div>
-            <ScanText size={18} aria-hidden="true" />
-            <span>
-              <strong>原文始终可见</strong>
-              <small>PDF 位于工作台中心</small>
-            </span>
-          </div>
-          <div>
-            <LockKeyhole size={18} aria-hidden="true" />
-            <span>
-              <strong>引用经过校验</strong>
-              <small>未通过的证据不会显示</small>
-            </span>
-          </div>
-          <div>
-            <Files size={18} aria-hidden="true" />
-            <span>
-              <strong>完整笔记导出</strong>
-              <small>保留使用范围与批注</small>
-            </span>
-          </div>
-        </div>
-        {papers.length ? (
-          <div className="recent-papers" aria-label="最近论文">
-            <span>最近打开</span>
-            {papers.slice(0, 3).map((item) => (
-              <button key={item.id} type="button" onClick={() => onOpen(item.id)}>
-                {item.title}
-                <small>{item.page_count} 页</small>
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-      <div className="provider-note">
-        <span className={`provider-dot ${provider?.configured ? "ready" : ""}`} aria-hidden="true" />
-        {provider?.name === "mock"
-          ? "演示模式：AI 结果由本地确定性适配器生成"
-          : provider?.configured
-            ? `模型提供方：${provider.name}`
-            : "尚未配置模型，仍可阅读、搜索、处理和导出笔记"}
-      </div>
-    </section>
-  );
-}
+export default App;

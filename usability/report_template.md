@@ -1,26 +1,11 @@
-## 可用性测试
+# 可用性测试报告模板（待人工填写）
 
-状态：待人工执行
+- 测试日期：待填写
+- 参与人数：待填写（要求 6–8 人）
+- 模型模式：Mock 演示模式 / 真实模型（请二选一并注明）
 
-### 设置
+## 统计结果
+（运行 `backend/.venv/bin/python usability/analyze.py --report usability/observation_sheet.csv` 后将输出粘贴于此）
 
-- 日期：
-- 提供方：
-- 参与者人数：
-- 浏览器与版本：
-- 屏幕尺寸：
-
-### 统计结果
-
-粘贴 `python3 usability/analyze.py --input usability/observation_sheet.csv --report`
-的输出。
-
-### 自由评论摘要
-
--
--
--
-
-### 未达标项与整改
-
-若任一任务低于 80%，说明问题、证据与整改计划。
+## 发现的问题与整改项
+1. 待填写

@@ -1,1 +1,1 @@
-"""PaperBridge backend tests."""
+"""Backend test package."""

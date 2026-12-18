@@ -1,17 +1,33 @@
+"""Centralized business clock supporting PB_FIXED_NOW and test clock overrides."""
+
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+
+_override_now: str | None = None
 
 
-def now() -> datetime:
-    fixed = os.getenv("PB_FIXED_NOW", "").strip()
+def set_override_now(iso_value: str | None) -> None:
+    """Override clock in test hooks mode."""
+    global _override_now
+    _override_now = iso_value
+
+
+def now_dt() -> datetime:
+    """Return current UTC datetime, respecting override and PB_FIXED_NOW."""
+    fixed = _override_now or os.environ.get("PB_FIXED_NOW", "").strip()
     if fixed:
-        value = fixed.replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(value)
-        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-    return datetime.now(UTC)
+        if fixed.endswith("Z"):
+            fixed = fixed[:-1] + "+00:00"
+        dt = datetime.fromisoformat(fixed)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    return datetime.now(timezone.utc)
 
 
-def iso_now() -> str:
-    return now().isoformat().replace("+00:00", "Z")
+def now() -> str:
+    """Return UTC ISO-8601 timestamp string ending with Z."""
+    dt = now_dt()
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
