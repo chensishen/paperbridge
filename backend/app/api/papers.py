@@ -12,6 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pymupdf as fitz
 from fastapi import APIRouter, File, Form, Request, Response, UploadFile
@@ -526,12 +527,12 @@ async def delete_paper(paper_id: str, request: Request) -> dict[str, Any]:
     return await deletion_service.delete_paper(paper_id)
 
 
-@router.get("/{paper_id}/file")
+@router.api_route("/{paper_id}/file", methods=["GET", "HEAD"])
 async def get_paper_file(paper_id: str, request: Request) -> Response:
     settings: Settings = request.app.state.settings
     db: Database = request.app.state.db
     with db.read_conn() as conn:
-        _ensure_paper_exists(conn, paper_id)
+        paper = _ensure_paper_exists(conn, paper_id)
 
     fpath = _paper_file_path(settings, paper_id)
     if not fpath.is_file():
@@ -541,48 +542,81 @@ async def get_paper_file(paper_id: str, request: Request) -> Response:
             status_code=409,
         )
 
+    safe_title = str(paper["title"] or "paper").strip().replace("/", "_").replace("\r", "").replace("\n", "")[:60]
+    encoded_name = quote(f"{safe_title or 'paper'}.pdf")
+    disposition_header = f"inline; filename*=UTF-8''{encoded_name}"
+
     file_size = fpath.stat().st_size
     range_header = request.headers.get("range")
     if range_header:
-        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
-        if m:
-            start_s, end_s = m.group(1), m.group(2)
-            if start_s == "" and end_s != "":
-                suffix_len = int(end_s)
-                start = max(0, file_size - suffix_len)
-                end = file_size - 1
-            else:
-                start = int(start_s) if start_s else 0
-                end = int(end_s) if end_s else file_size - 1
-            end = min(end, file_size - 1)
-            if start > end or start >= file_size:
-                return Response(
-                    status_code=416,
-                    headers={"Content-Range": f"bytes */{file_size}"},
-                )
-            chunk_len = end - start + 1
-
-            def _iter_range() -> Any:
-                with fpath.open("rb") as fp:
-                    fp.seek(start)
-                    remaining = chunk_len
-                    while remaining > 0:
-                        data = fp.read(min(65536, remaining))
-                        if not data:
-                            break
-                        remaining -= len(data)
-                        yield data
-
-            return StreamingResponse(
-                _iter_range(),
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if not m:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+        start_s, end_s = m.group(1), m.group(2)
+        if start_s == "" and end_s == "":
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+        if start_s == "" and end_s != "":
+            suffix_len = int(end_s)
+            start = max(0, file_size - suffix_len)
+            end = file_size - 1
+        else:
+            start = int(start_s)
+            end = int(end_s) if end_s else file_size - 1
+        end = min(end, file_size - 1)
+        if start > end or start >= file_size:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+        chunk_len = end - start + 1
+        range_headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(chunk_len),
+            "Content-Disposition": disposition_header,
+        }
+        if request.method == "HEAD":
+            return Response(
                 status_code=206,
                 media_type="application/pdf",
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Range": f"bytes {start}-{end}/{file_size}",
-                    "Content-Length": str(chunk_len),
-                },
+                headers=range_headers,
             )
+
+        def _iter_range() -> Any:
+            with fpath.open("rb") as fp:
+                fp.seek(start)
+                remaining = chunk_len
+                while remaining > 0:
+                    data = fp.read(min(65536, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(
+            _iter_range(),
+            status_code=206,
+            media_type="application/pdf",
+            headers=range_headers,
+        )
+
+    full_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(file_size),
+        "Content-Disposition": disposition_header,
+    }
+    if request.method == "HEAD":
+        return Response(
+            status_code=200,
+            media_type="application/pdf",
+            headers=full_headers,
+        )
 
     def _iter_full() -> Any:
         with fpath.open("rb") as fp:
@@ -596,10 +630,7 @@ async def get_paper_file(paper_id: str, request: Request) -> Response:
         _iter_full(),
         status_code=200,
         media_type="application/pdf",
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(file_size),
-        },
+        headers=full_headers,
     )
 
 

@@ -13,6 +13,7 @@ from app.config import Settings
 from app.db import Database, new_id
 from app.errors import AppError
 from app.jobs.manager import JobContext
+from app.models.catalog import apply_job_model_override
 from app.qa.pipeline import ensure_adapter_and_consent
 from app.qa.scope import get_chapter_subtree_ids
 from app.qa.translatable import clean_translation_output, should_skip_translation
@@ -65,6 +66,20 @@ def check_terminology_and_quality(
     return status, warning_str, term_issues
 
 
+def select_preferred_translations(
+    tr_rows: list[Any], active_provider: str
+) -> dict[str, Any]:
+    """Pick each paragraph's translation, preferring `active_provider` and falling back to most recent."""
+    tr_by_pid: dict[str, Any] = {}
+    for tr in tr_rows:
+        pid = tr["paragraph_id"]
+        if pid not in tr_by_pid or (
+            tr["provider"] == active_provider and tr_by_pid[pid]["provider"] != active_provider
+        ):
+            tr_by_pid[pid] = tr
+    return tr_by_pid
+
+
 def _record_cancelled_preserved(
     db: Database,
     job_id: str,
@@ -108,9 +123,26 @@ async def run_batch_translate_job(
     paragraph_id = ctx.payload.get("paragraph_id")
     force = bool(ctx.payload.get("force", False))
     engine = str(ctx.payload.get("engine") or "default")
-
-    # Secondary backend consent & provider check
-    adapter = ensure_adapter_and_consent(db, settings)
+    use_default_mt = engine == "default" and settings.provider.strip().lower() != "mock"
+    if engine == "ai":
+        settings = apply_job_model_override(settings, ctx.payload)
+    if use_default_mt:
+        if not bool(ctx.payload.get("mt_consent")):
+            raise AppError(
+                "MT_CONSENT_REQUIRED",
+                "使用默认机器翻译需要将文本外发至第三方公开翻译服务，请确认后再试。",
+                status_code=403,
+            )
+        adapter = None
+        active_provider = "default_mt"
+        default_model: str | None = "default_mt"
+        is_cloud_call = False
+    else:
+        # Secondary backend consent & provider check (only when using AI / mock adapter)
+        adapter = ensure_adapter_and_consent(db, settings)
+        active_provider = adapter.name
+        default_model = adapter.model
+        is_cloud_call = adapter.is_cloud
 
     with db.read_conn() as conn:
         glossary_rows = conn.execute(
@@ -161,7 +193,7 @@ async def run_batch_translate_job(
             SELECT paragraph_id FROM translations
              WHERE paper_id = ? AND target = 'zh' AND provider = ?
             """,
-            (paper_id, adapter.name),
+            (paper_id, active_provider),
         ).fetchall()
         existing_pids = {r["paragraph_id"] for r in existing_rows}
 
@@ -199,7 +231,6 @@ async def run_batch_translate_job(
     sem = asyncio.Semaphore(concurrency)
     progress_lock = asyncio.Lock()
 
-    use_default_mt = engine == "default" and settings.provider != "mock" and not settings.test_hooks
     mt_client = None
     if use_default_mt:
         import httpx
@@ -232,18 +263,38 @@ async def run_batch_translate_job(
             if ctx.is_cancelled():
                 raise asyncio.CancelledError(f"Translation job {ctx.job_id} cancelled")
 
-            zh_text: str | None = None
-            used_model = adapter.model
+            used_model = default_model
             if use_default_mt:
                 from app.qa.default_mt import translate_with_default_system
 
-                zh_text = await translate_with_default_system(str(row["text"]), client=mt_client)
-                if zh_text:
-                    used_model = "default_mt"
-            if not zh_text:
                 if not marked_provider:
                     marked_provider = True
-                    ctx.mark_provider_call(adapter.name, adapter.is_cloud)
+                    ctx.mark_provider_call("default_mt", True)
+                mt_zh = await translate_with_default_system(str(row["text"]), client=mt_client)
+                if mt_zh is None:
+                    raise AppError(
+                        "DEFAULT_MT_UNAVAILABLE",
+                        "默认机器翻译服务暂时不可用，未自动回退至大模型。请稍后重试或手动切换 AI 翻译。",
+                        status_code=502,
+                    )
+                if not mt_zh.strip():
+                    async with progress_lock:
+                        skipped += 1
+                        processed += 1
+                        ctx.set_progress(
+                            "translating",
+                            f"正在翻译段落 {processed} / {total}",
+                            processed,
+                            total,
+                        )
+                    return
+                zh_text = mt_zh.strip()
+                used_model = "default_mt"
+            else:
+                assert adapter is not None
+                if not marked_provider:
+                    marked_provider = True
+                    ctx.mark_provider_call(active_provider, is_cloud_call)
                 raw_zh = await adapter.translate(str(row["text"]), glossary)
                 cleaned_zh = clean_translation_output(str(row["text"]), raw_zh)
                 # If LLM produced meta-complaint/refusal on a non-prose snippet, skip storing noisy text
@@ -303,7 +354,7 @@ async def run_batch_translate_job(
                         status,
                         warning_str,
                         json.dumps(term_issues, ensure_ascii=False),
-                        adapter.name,
+                        active_provider,
                         used_model,
                         ctx.job_id,
                         ts,
@@ -356,5 +407,5 @@ async def run_batch_translate_job(
         "translated_count": translated_now,
         "skipped_count": skipped,
         "preserved_count": translated_now + skipped,
-        "provider": adapter.name,
+        "provider": active_provider,
     }

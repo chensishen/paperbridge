@@ -9,16 +9,19 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.clock import now
 from app.db import Database, new_id
 from app.errors import AppError
+from app.models.catalog import get_model_catalog, resolve_requested_model
 from app.models.mock import get_adapter
 from app.pdf.normalize import normalize_text, text_sha256
 from app.pdf.translated_pdf import render_translated_pdf
+from app.qa.pipeline import resolve_translation_provider
 from app.qa.scope import get_chapter_subtree_ids, resolve_scope_paragraphs
-from app.qa.translator import check_terminology_and_quality
+from app.qa.translator import check_terminology_and_quality, select_preferred_translations
 
 router = APIRouter(prefix="/api", tags=["qa"])
 
@@ -44,6 +47,7 @@ class TranslateRequest(BaseModel):
     scope: Literal["paper"] | None = None
     force: bool = False
     engine: Literal["default", "ai"] = "default"
+    mt_consent: bool = False
 
 
 class UpdateTranslationRequest(BaseModel):
@@ -95,12 +99,27 @@ def _serialize_answer(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, A
     }
 
 
+@router.get("/settings/models")
+async def get_available_models(request: Request) -> JSONResponse:
+    settings = request.app.state.settings
+    request.app.state.llm_access.authorize_request(request, settings)
+    catalog = await get_model_catalog(settings)
+    return JSONResponse(
+        status_code=200,
+        content={"models": catalog.models, "current": catalog.current},
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
 @router.post("/papers/{paper_id}/ask", status_code=202)
 async def ask_question(
     paper_id: str,
     payload: AskRequest,
     request: Request,
 ) -> dict[str, Any]:
+    settings = request.app.state.settings
+    request.app.state.llm_access.authorize_request(request, settings)
+    selected_model = await resolve_requested_model(request, settings)
     db: Database = request.app.state.db
     job_manager = request.app.state.job_manager
 
@@ -133,19 +152,22 @@ async def ask_question(
         scope_pids = [r["id"] for r in cand_rows]
 
     # Ask has NO dedupe_key so consecutive asks never supersede each other (§7.1, T-37)
+    job_payload: dict[str, Any] = {
+        "kind": "ask",
+        "question": payload.question.strip(),
+        "scope_type": payload.scope_type,
+        "scope_label": scope_label,
+        "scope_paragraph_ids": scope_pids,
+        "anchor": payload.anchor,
+        "chapter_id": payload.chapter_id,
+        "answer_language": payload.answer_language,
+    }
+    if selected_model is not None:
+        job_payload["model"] = selected_model
     job_id = job_manager.submit(
         kind="ask",
         paper_id=paper_id,
-        payload={
-            "kind": "ask",
-            "question": payload.question.strip(),
-            "scope_type": payload.scope_type,
-            "scope_label": scope_label,
-            "scope_paragraph_ids": scope_pids,
-            "anchor": payload.anchor,
-            "chapter_id": payload.chapter_id,
-            "answer_language": payload.answer_language,
-        },
+        payload=job_payload,
         dedupe_key=None,
     )
     return {"job_id": job_id}
@@ -157,6 +179,9 @@ async def explain_selection(
     payload: ExplainRequest,
     request: Request,
 ) -> dict[str, Any]:
+    settings = request.app.state.settings
+    request.app.state.llm_access.authorize_request(request, settings)
+    selected_model = await resolve_requested_model(request, settings)
     db: Database = request.app.state.db
     job_manager = request.app.state.job_manager
 
@@ -177,19 +202,22 @@ async def explain_selection(
     )
     # §7.1: dedupe_key distinguishes level & language so intro vs academic do NOT supersede each other!
     dedupe_key = f"explain:{paper_id}:{anchor_hash}:{payload.level}:{payload.answer_language}"
+    job_payload: dict[str, Any] = {
+        "kind": "explain",
+        "question": "解释所选文本",
+        "scope_type": "selection",
+        "scope_label": scope_label,
+        "scope_paragraph_ids": scope_pids,
+        "anchor": payload.anchor,
+        "explain_level": payload.level,
+        "answer_language": payload.answer_language,
+    }
+    if selected_model is not None:
+        job_payload["model"] = selected_model
     job_id = job_manager.submit(
         kind="explain",
         paper_id=paper_id,
-        payload={
-            "kind": "explain",
-            "question": "解释所选文本",
-            "scope_type": "selection",
-            "scope_label": scope_label,
-            "scope_paragraph_ids": scope_pids,
-            "anchor": payload.anchor,
-            "explain_level": payload.level,
-            "answer_language": payload.answer_language,
-        },
+        payload=job_payload,
         dedupe_key=dedupe_key,
     )
     return {"job_id": job_id}
@@ -201,6 +229,13 @@ async def translate_endpoint(
     payload: TranslateRequest,
     request: Request,
 ) -> dict[str, Any]:
+    settings = request.app.state.settings
+    model_extra: dict[str, str] = {}
+    if payload.engine == "ai":
+        request.app.state.llm_access.authorize_request(request, settings)
+        selected_model = await resolve_requested_model(request, settings)
+        if selected_model is not None:
+            model_extra["model"] = selected_model
     db: Database = request.app.state.db
     job_manager = request.app.state.job_manager
 
@@ -230,6 +265,22 @@ async def translate_endpoint(
         quote_str = str(payload.anchor.get("quote") or "").strip()
         if not quote_str:
             raise AppError("VALIDATION", "选区翻译缺少原文引文。", status_code=422)
+
+    if (
+        payload.engine == "default"
+        and settings.provider.strip().lower() != "mock"
+        and not payload.mt_consent
+    ):
+        raise AppError(
+            "MT_CONSENT_REQUIRED",
+            "使用默认机器翻译需要将文本外发至第三方公开翻译服务，请确认外发后再试。",
+            status_code=403,
+        )
+
+    mt_consent = bool(payload.mt_consent)
+
+    if payload.anchor is not None:
+        quote_str = str(payload.anchor.get("quote") or "").strip()
         t_hash = payload.anchor.get("text_hash") or text_sha256(normalize_text(quote_str))
         dedupe_key = f"translate:{paper_id}:{t_hash}:{payload.engine}"
         job_id = job_manager.submit(
@@ -239,13 +290,15 @@ async def translate_endpoint(
                 "mode": "selection",
                 "anchor": payload.anchor,
                 "engine": payload.engine,
+                "mt_consent": mt_consent,
+                **model_extra,
             },
             dedupe_key=dedupe_key,
         )
         return {"job_id": job_id}
 
     if payload.paragraph_id is not None:
-        dedupe_key = f"translate:{paper_id}:para:{payload.paragraph_id}:zh"
+        dedupe_key = f"translate:{paper_id}:para:{payload.paragraph_id}:zh:{payload.engine}"
         job_id = job_manager.submit(
             kind="translate",
             paper_id=paper_id,
@@ -254,13 +307,15 @@ async def translate_endpoint(
                 "paragraph_id": payload.paragraph_id,
                 "force": True,
                 "engine": payload.engine,
+                "mt_consent": mt_consent,
+                **model_extra,
             },
             dedupe_key=dedupe_key,
         )
         return {"job_id": job_id}
 
     if payload.chapter_id is not None:
-        dedupe_key = f"translate:{paper_id}:{payload.chapter_id}:zh"
+        dedupe_key = f"translate:{paper_id}:{payload.chapter_id}:zh:{payload.engine}"
         job_id = job_manager.submit(
             kind="translate",
             paper_id=paper_id,
@@ -269,12 +324,14 @@ async def translate_endpoint(
                 "chapter_id": payload.chapter_id,
                 "force": payload.force,
                 "engine": payload.engine,
+                "mt_consent": mt_consent,
+                **model_extra,
             },
             dedupe_key=dedupe_key,
         )
         return {"job_id": job_id}
 
-    dedupe_key = f"translate:{paper_id}:paper:zh"
+    dedupe_key = f"translate:{paper_id}:paper:zh:{payload.engine}"
     job_id = job_manager.submit(
         kind="translate",
         paper_id=paper_id,
@@ -282,6 +339,8 @@ async def translate_endpoint(
             "mode": "paper",
             "force": payload.force,
             "engine": payload.engine,
+            "mt_consent": mt_consent,
+            **model_extra,
         },
         dedupe_key=dedupe_key,
     )
@@ -293,13 +352,11 @@ async def list_translations(
     paper_id: str,
     request: Request,
     chapter_id: str | None = None,
+    engine: Literal["default", "ai"] | None = None,
 ) -> dict[str, Any]:
     db: Database = request.app.state.db
     settings = request.app.state.settings
-    try:
-        active_provider = get_adapter(settings).name
-    except AppError:
-        active_provider = settings.provider
+    target_provider = resolve_translation_provider(settings, engine)
 
     with db.read_conn() as conn:
         paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -331,22 +388,30 @@ async def list_translations(
                 (paper_id,),
             ).fetchall()
 
-        tr_rows = conn.execute(
-            """
-            SELECT * FROM translations
-             WHERE paper_id = ? AND target = 'zh'
-             ORDER BY rowid DESC
-            """,
-            (paper_id,),
-        ).fetchall()
-
-    # Prefer active provider translation; fall back to most recent translation for paragraph
-    tr_by_pid: dict[str, sqlite3.Row] = {}
-    for tr in tr_rows:
-        pid = tr["paragraph_id"]
-        if pid not in tr_by_pid or tr["provider"] == active_provider:
-            if pid not in tr_by_pid or tr_by_pid[pid]["provider"] != active_provider:
-                tr_by_pid[pid] = tr
+        if engine is not None:
+            tr_rows = conn.execute(
+                """
+                SELECT * FROM translations
+                 WHERE paper_id = ? AND target = 'zh' AND provider = ?
+                 ORDER BY rowid DESC
+                """,
+                (paper_id, target_provider),
+            ).fetchall()
+            tr_by_pid: dict[str, sqlite3.Row] = {}
+            for tr in tr_rows:
+                pid = tr["paragraph_id"]
+                if pid not in tr_by_pid:
+                    tr_by_pid[pid] = tr
+        else:
+            tr_rows = conn.execute(
+                """
+                SELECT * FROM translations
+                 WHERE paper_id = ? AND target = 'zh'
+                 ORDER BY rowid DESC
+                """,
+                (paper_id,),
+            ).fetchall()
+            tr_by_pid = select_preferred_translations(tr_rows, target_provider)
 
     items: list[dict[str, Any]] = []
     for p in para_rows:
@@ -377,7 +442,10 @@ async def list_translations(
                 ),
             }
         )
-    return {"items": items, "provider": active_provider}
+    resp: dict[str, Any] = {"items": items, "provider": target_provider}
+    if engine is not None:
+        resp["engine"] = engine
+    return resp
 
 
 @router.get("/papers/{paper_id}/translate-preview")
@@ -386,16 +454,21 @@ async def get_translate_preview(
     request: Request,
     scope: Literal["chapter", "paper"] = "paper",
     chapter_id: str | None = None,
+    engine: Literal["default", "ai"] | None = None,
 ) -> dict[str, Any]:
     db: Database = request.app.state.db
     settings = request.app.state.settings
-    try:
-        adapter = get_adapter(settings)
-        is_cloud = adapter.is_cloud
-        provider_name = adapter.name
-    except AppError:
-        is_cloud = settings.provider != "mock"
-        provider_name = settings.provider
+    if engine == "default":
+        provider_name = resolve_translation_provider(settings, "default")
+        is_cloud = False
+    else:
+        try:
+            adapter = get_adapter(settings)
+            is_cloud = adapter.is_cloud
+            provider_name = adapter.name
+        except AppError:
+            is_cloud = settings.provider.strip().lower() != "mock"
+            provider_name = settings.provider.strip().lower() or "mock"
 
     with db.read_conn() as conn:
         paper = conn.execute("SELECT id, title FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -425,13 +498,24 @@ async def get_translate_preview(
             ).fetchall()
             scope_label = f"全文：{paper['title']}"
 
-        translated_count = conn.execute(
-            "SELECT COUNT(*) FROM translations WHERE paper_id = ? AND target = 'zh' AND provider = ?",
-            (paper_id, provider_name),
-        ).fetchone()[0]
+        if engine is not None:
+            row_pids = [str(r["id"]) for r in rows]
+            if row_pids:
+                pid_placeholders = ",".join("?" for _ in row_pids)
+                translated_count = conn.execute(
+                    f"SELECT COUNT(*) FROM translations WHERE paper_id = ? AND target = 'zh' AND provider = ? AND paragraph_id IN ({pid_placeholders})",
+                    [paper_id, provider_name, *row_pids],
+                ).fetchone()[0]
+            else:
+                translated_count = 0
+        else:
+            translated_count = conn.execute(
+                "SELECT COUNT(*) FROM translations WHERE paper_id = ? AND target = 'zh' AND provider = ?",
+                (paper_id, provider_name),
+            ).fetchone()[0]
 
     char_count = sum(len(str(r["text"])) for r in rows)
-    return {
+    resp: dict[str, Any] = {
         "scope": scope,
         "chapter_id": chapter_id,
         "scope_label": scope_label,
@@ -442,6 +526,10 @@ async def get_translate_preview(
         "confirm_chars": settings.confirm_chars,
         "needs_extra_confirm": bool(is_cloud and char_count > settings.confirm_chars),
     }
+    if engine is not None:
+        resp["engine"] = engine
+        resp["provider"] = provider_name
+    return resp
 
 
 @router.patch("/papers/{paper_id}/translations/{paragraph_id}")
@@ -450,14 +538,12 @@ async def update_paragraph_translation(
     paragraph_id: str,
     payload: UpdateTranslationRequest,
     request: Request,
+    engine: Literal["default", "ai"] | None = None,
 ) -> dict[str, Any]:
     """Save user-edited Chinese translation for a paragraph and re-check terminology consistency."""
     db: Database = request.app.state.db
     settings = request.app.state.settings
-    try:
-        active_provider = get_adapter(settings).name
-    except AppError:
-        active_provider = settings.provider
+    active_provider = resolve_translation_provider(settings, engine)
 
     new_text = payload.text.strip()
     if not new_text:
@@ -539,14 +625,12 @@ async def get_translated_pdf(
     paper_id: str,
     request: Request,
     download: int = 0,
+    engine: Literal["default", "ai"] | None = None,
 ) -> Response:
     """Generate and serve a Chinese-replaced PDF overlaying all translated paragraphs onto original layout."""
     db: Database = request.app.state.db
     settings = request.app.state.settings
-    try:
-        active_provider = get_adapter(settings).name
-    except AppError:
-        active_provider = settings.provider
+    target_provider = resolve_translation_provider(settings, engine)
 
     with db.read_conn() as conn:
         paper = conn.execute(
@@ -559,10 +643,16 @@ async def get_translated_pdf(
             "SELECT id, page, kind, has_formula, text, bboxes FROM paragraphs WHERE paper_id = ? AND kind != 'reference' ORDER BY ord ASC",
             (paper_id,),
         ).fetchall()
-        tr_rows = conn.execute(
-            "SELECT paragraph_id, provider, model, text FROM translations WHERE paper_id = ? AND target = 'zh' ORDER BY rowid DESC",
-            (paper_id,),
-        ).fetchall()
+        if engine is not None:
+            tr_rows = conn.execute(
+                "SELECT paragraph_id, provider, model, text FROM translations WHERE paper_id = ? AND target = 'zh' AND provider = ? ORDER BY rowid DESC",
+                (paper_id, target_provider),
+            ).fetchall()
+        else:
+            tr_rows = conn.execute(
+                "SELECT paragraph_id, provider, model, text FROM translations WHERE paper_id = ? AND target = 'zh' ORDER BY rowid DESC",
+                (paper_id,),
+            ).fetchall()
 
     orig_path = settings.papers_dir / paper_id / "original.pdf"
     if not orig_path.is_file():
@@ -572,12 +662,12 @@ async def get_translated_pdf(
             status_code=409,
         )
 
-    tr_by_pid: dict[str, sqlite3.Row] = {}
-    for tr in tr_rows:
-        pid = tr["paragraph_id"]
-        if pid not in tr_by_pid or tr["provider"] == active_provider:
-            if pid not in tr_by_pid or tr_by_pid[pid]["provider"] != active_provider:
-                tr_by_pid[pid] = tr
+    if engine is not None:
+        tr_by_pid = {}
+        for tr in tr_rows:
+            tr_by_pid.setdefault(tr["paragraph_id"], tr)
+    else:
+        tr_by_pid = select_preferred_translations(tr_rows, target_provider)
 
     translated_paras: list[dict[str, Any]] = []
     for p in para_rows:

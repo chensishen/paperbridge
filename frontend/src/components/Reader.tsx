@@ -11,7 +11,9 @@ import React, {
 import { GlobalWorkerOptions, getDocument, PDFDocumentProxy, TextLayer } from "pdfjs-dist";
 import {
   AnchorObject,
+  checkHealthApi,
   fetchAllParagraphs,
+  getPaperFileUrl,
   NoteItem,
   PaperSummary,
   ParagraphItem,
@@ -854,8 +856,9 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     }
 
     let cancelled = false;
+    const fileUrl = getPaperFileUrl(paper.id);
     const loadingTask = getDocument({
-      url: `/api/papers/${paper.id}/file`,
+      url: fileUrl,
       cMapUrl: "/pdfjs/cmaps/",
       cMapPacked: true,
       standardFontDataUrl: "/pdfjs/standard_fonts/",
@@ -881,7 +884,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         } else {
           // Verify whether file_missing on server or backend unreachable
           try {
-            const check = await fetch(`/api/papers/${paper.id}/file`, {
+            const check = await fetch(fileUrl, {
               headers: { Range: "bytes=0-15" },
             });
             if (check.status === 409) {
@@ -952,7 +955,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
             if (attempt === 2) {
               // Silent after 3 retries per §9.6; check health for offline banner
               try {
-                await fetch("/api/health");
+                await checkHealthApi();
               } catch {
                 onNetworkError();
               }

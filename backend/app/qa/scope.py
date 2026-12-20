@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import sqlite3
+from heapq import nlargest
 from typing import Any
 
 from app.config import Settings
 from app.errors import AppError
 from app.models.mock import get_adapter
+from app.qa.retriever import MAX_CHARS_PER_PASSAGE, MAX_PASSAGES
+from app.security import is_password_store_corrupted, resolve_llm_access_mode
 
 USABLE_BODY_KINDS = ("body", "formula", "caption")
+
+
+def _max_retrieved_chars(rows: list[sqlite3.Row]) -> int:
+    """Upper bound for passage text sent by any question in this scope."""
+    return sum(nlargest(MAX_PASSAGES, (min(MAX_CHARS_PER_PASSAGE, len(r["text"])) for r in rows)))
 
 
 def get_chapter_subtree_ids(conn: sqlite3.Connection, paper_id: str, chapter_id: str) -> set[str]:
@@ -203,7 +211,7 @@ def compute_scopes_availability(
                     "available": True,
                     "reason": None,
                     "paragraph_count": len(ch_rows),
-                    "char_count": sum(min(1500, len(r["text"])) for r in ch_rows[:8]),
+                    "char_count": _max_retrieved_chars(ch_rows),
                     "label": f"当前章节：{ch['title']}（p{ch['page_start']}–{ch['page_end']}）",
                 }
             else:
@@ -242,7 +250,7 @@ def compute_scopes_availability(
             "available": True,
             "reason": None,
             "paragraph_count": len(paper_rows),
-            "char_count": sum(min(1500, len(r["text"])) for r in paper_rows[:8]),
+            "char_count": _max_retrieved_chars(paper_rows),
             "label": "全文",
         }
     else:
@@ -257,8 +265,19 @@ def compute_scopes_availability(
     # 4. Provider readiness (§7.3, §9.7, T-57)
     try:
         adapter = get_adapter(settings)
-        provider_ready = bool(adapter.configured)
-        provider_reason = None if provider_ready else "尚未配置模型，见设置"
+        if not adapter.configured:
+            provider_ready = False
+            provider_reason = "尚未配置模型，见设置"
+        elif resolve_llm_access_mode(settings) == "disabled":
+            provider_ready = False
+            provider_reason = (
+                "访问密码存储文件已损坏，模型已禁用"
+                if is_password_store_corrupted(settings)
+                else "服务端未配置访问密码，模型已禁用"
+            )
+        else:
+            provider_ready = True
+            provider_reason = None
     except AppError:
         provider_ready = False
         provider_reason = "尚未配置模型，见设置"

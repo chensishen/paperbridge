@@ -591,9 +591,24 @@ def _build_scanned_doc() -> fitz.Document:
     src.close()
 
     doc = fitz.open()
+    img_xref = 0
     for _ in range(4):
         page = doc.new_page(width=PAGE_W, height=PAGE_H)
-        page.insert_image(fitz.Rect(72, 100, 520, 420), stream=png_bytes)
+        img_xref = page.insert_image(
+            fitz.Rect(72, 100, 520, 420),
+            stream=None if img_xref else png_bytes,
+            xref=img_xref,
+        )
+        # PyMuPDF auto-generates per-call image resource names (`fzImg-<random>-<counter>`).
+        # Normalize both /Resources and content stream names to a fixed `/Im0` for byte determinism.
+        res_type, res_val = doc.xref_get_key(page.xref, "Resources")
+        if res_type == "xref":
+            res_xref = int(res_val.split()[0])
+            res_obj = re.sub(r"/fzImg-[^\s/<>\[\]]+", "/Im0", doc.xref_object(res_xref))
+            doc.update_object(res_xref, res_obj)
+        for cx in page.get_contents():
+            stream_bytes = re.sub(rb"/fzImg-[^\s/<>\[\]]+", b"/Im0", doc.xref_stream(cx))
+            doc.update_stream(cx, stream_bytes)
     return doc
 
 

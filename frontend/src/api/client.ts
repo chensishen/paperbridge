@@ -1,3 +1,23 @@
+import {
+  expireLlmToken,
+  getLlmAuthGeneration,
+  getLlmToken,
+  getSelectedLlmModel,
+  isPrintableAsciiModelId,
+  lockLlmAccess,
+} from "./llmAuth";
+import { assertSameApiTarget, buildApiUrl, getHealthUrl } from "./url";
+
+export {
+  assertSameApiTarget,
+  buildApiUrl,
+  getApiBaseUrl,
+  getExpectedApiOrigin,
+  getHealthUrl,
+  getPaperFileUrl,
+  normalizeApiBaseUrl,
+} from "./url";
+
 export interface ApiErrorShape {
   code: string;
   message: string;
@@ -8,6 +28,8 @@ export class ApiRequestError extends Error {
   public readonly status: number;
   public readonly code: string;
   public readonly details?: Record<string, unknown>;
+  public authGeneration?: number;
+  public staleAuth?: boolean;
 
   constructor(status: number, err: ApiErrorShape) {
     super(err.message);
@@ -123,6 +145,8 @@ export interface NoteItem {
   updated_at: string;
 }
 
+export type LlmAccessMode = "open" | "password" | "disabled";
+
 export interface ProviderSettings {
   name: string;
   api_format: string;
@@ -131,6 +155,21 @@ export interface ProviderSettings {
   configured: boolean;
   consent: "session" | "always" | null;
   confirm_chars: number;
+  llm_access?: LlmAccessMode;
+  password_store_corrupted?: boolean;
+  password_management?: boolean;
+  admin_enabled?: boolean;
+  model_timeout_sec?: number;
+}
+
+export interface LlmModelsResponse {
+  models: string[];
+  current: string;
+}
+
+export interface UnlockResponse {
+  token: string;
+  expires_in: number;
 }
 
 export interface ScopeSlotInfo {
@@ -200,6 +239,7 @@ export interface DeletePreview {
   translations_count: number;
   sent_to_cloud: boolean;
   cloud_provider: string | null;
+  sent_to_default_mt?: boolean;
 }
 
 export interface DeletionRecord {
@@ -268,8 +308,47 @@ export interface TranslatePreview {
   needs_extra_confirm: boolean;
 }
 
-export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
+export interface ApiFetchOptions {
+  useLlmAuth?: boolean;
+  useSelectedModel?: boolean;
+}
+
+export async function apiFetch<T>(
+  url: string,
+  init?: RequestInit,
+  options?: ApiFetchOptions
+): Promise<T> {
+  const resolvedUrl = buildApiUrl(url);
+  let finalInit = init;
+  let sentToken: string | null = null;
+  let sentGeneration: number | undefined;
+  let headersModified = false;
+  const headers = new Headers(init?.headers);
+
+  if (options?.useLlmAuth) {
+    assertSameApiTarget(resolvedUrl);
+    sentToken = getLlmToken();
+    sentGeneration = getLlmAuthGeneration();
+    if (sentToken) {
+      headers.set("Authorization", `Bearer ${sentToken}`);
+      headersModified = true;
+    }
+  }
+
+  if (options?.useSelectedModel) {
+    assertSameApiTarget(resolvedUrl);
+    const selectedModel = getSelectedLlmModel();
+    if (selectedModel && isPrintableAsciiModelId(selectedModel)) {
+      headers.set("X-PB-Model", selectedModel);
+      headersModified = true;
+    }
+  }
+
+  if (headersModified) {
+    finalInit = { ...init, headers };
+  }
+
+  const resp = await fetch(resolvedUrl, finalInit);
   if (resp.status === 204) {
     return undefined as T;
   }
@@ -286,9 +365,32 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       code: "HTTP_ERROR",
       message: `请求失败（状态码 ${resp.status}）`,
     };
-    throw new ApiRequestError(resp.status, errObj);
+    const apiErr = new ApiRequestError(resp.status, errObj);
+    if (options?.useLlmAuth) {
+      apiErr.authGeneration = sentGeneration;
+      const currentToken = getLlmToken();
+      const isCurrentAuth = sentToken === currentToken && sentGeneration === getLlmAuthGeneration();
+      if (resp.status === 401 || errObj.code === "LLM_DISABLED") {
+        apiErr.staleAuth = !isCurrentAuth;
+      }
+      if (isCurrentAuth) {
+        if (resp.status === 401 && errObj.code === "LLM_PASSWORD_REQUIRED" && sentToken) {
+          expireLlmToken(
+            errObj.message || "访问令牌已过期或无效，请重新输入密码或限时令牌解锁。",
+            sentToken
+          );
+        } else if (resp.status === 403 && errObj.code === "LLM_DISABLED") {
+          lockLlmAccess(null);
+        }
+      }
+    }
+    throw apiErr;
   }
   return data as T;
+}
+
+export async function checkHealthApi(): Promise<Response> {
+  return fetch(getHealthUrl());
 }
 
 export type ReadingOrder = "auto" | "top_to_bottom" | "left_to_right";
@@ -426,7 +528,7 @@ export async function deleteNoteApi(noteId: string): Promise<void> {
 export async function exportNotesMarkdownApi(
   paperId: string
 ): Promise<{ text: string; bytes: Uint8Array; filename: string }> {
-  const resp = await fetch(`/api/papers/${paperId}/notes/export.md`);
+  const resp = await fetch(buildApiUrl(`/api/papers/${paperId}/notes/export.md`));
   if (!resp.ok) {
     throw new ApiRequestError(resp.status, {
       code: "EXPORT_FAILED",
@@ -443,6 +545,51 @@ export async function exportNotesMarkdownApi(
 
 export async function getProviderSettingsApi(): Promise<ProviderSettings> {
   return apiFetch<ProviderSettings>("/api/settings/provider");
+}
+
+export async function unlockLlmApi(credential: string): Promise<UnlockResponse> {
+  const trimmed = credential.trim();
+  const payload = trimmed.startsWith("pbllm_")
+    ? { token: trimmed }
+    : { password: credential };
+  return apiFetch<UnlockResponse>("/api/settings/unlock", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function lockLlmApi(token: string): Promise<void> {
+  if (!token) return;
+  const resolvedUrl = buildApiUrl("/api/settings/lock");
+  assertSameApiTarget(resolvedUrl);
+  const resp = await fetch(resolvedUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!resp.ok && resp.status !== 204 && resp.status !== 401) {
+    throw new ApiRequestError(resp.status, {
+      code: "LOCK_FAILED",
+      message: `锁定请求失败（状态码 ${resp.status}）`,
+    });
+  }
+}
+
+export async function getModelsApi(): Promise<LlmModelsResponse> {
+  return apiFetch<LlmModelsResponse>("/api/settings/models", undefined, { useLlmAuth: true });
+}
+
+export async function updateLlmPasswordApi(payload: {
+  current_password: string;
+  new_password: string;
+}): Promise<void> {
+  await apiFetch<void>("/api/settings/password", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function grantConsentApi(provider: string, mode: "session" | "always"): Promise<void> {
@@ -481,11 +628,15 @@ export async function askQuestionApi(
     answer_language: "zh" | "en";
   }
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/ask`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    { useLlmAuth: true, useSelectedModel: true }
+  );
 }
 
 export async function explainSelectionApi(
@@ -496,23 +647,36 @@ export async function explainSelectionApi(
     answer_language: "zh" | "en";
   }
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/explain`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/explain`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    { useLlmAuth: true, useSelectedModel: true }
+  );
 }
 
 export async function translateSelectionApi(
   paperId: string,
   anchor: AnchorObject,
-  engine: "default" | "ai" = "default"
+  engine: "default" | "ai" = "default",
+  mtConsent = false
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ anchor, engine }),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        anchor,
+        engine,
+        ...(engine === "default" && mtConsent ? { mt_consent: true } : {}),
+      }),
+    },
+    { useLlmAuth: engine === "ai", useSelectedModel: engine === "ai" }
+  );
 }
 
 export async function listAnswersApi(paperId: string): Promise<AnswerItem[]> {
@@ -520,12 +684,20 @@ export async function listAnswersApi(paperId: string): Promise<AnswerItem[]> {
   return res.answers;
 }
 
-export async function retryJobApi(jobId: string, force = false): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/jobs/${jobId}/retry`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ force }),
-  });
+export async function retryJobApi(
+  jobId: string,
+  force = false,
+  useLlmAuth = false
+): Promise<{ job_id: string }> {
+  return apiFetch<{ job_id: string }>(
+    `/api/jobs/${jobId}/retry`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force }),
+    },
+    { useLlmAuth, useSelectedModel: useLlmAuth }
+  );
 }
 
 export async function getDeletePreviewApi(paperId: string): Promise<DeletePreview> {
@@ -589,11 +761,13 @@ export async function deleteGlossaryTermApi(termId: string): Promise<void> {
 
 export async function listTranslationsApi(
   paperId: string,
-  chapterId?: string | null
+  chapterId?: string | null,
+  engine: "default" | "ai" = "default"
 ): Promise<BilingualParagraphItem[]> {
-  const qs = chapterId ? `?chapter_id=${encodeURIComponent(chapterId)}` : "";
+  const sp = new URLSearchParams({ engine });
+  if (chapterId) sp.set("chapter_id", chapterId);
   const res = await apiFetch<{ items: BilingualParagraphItem[] }>(
-    `/api/papers/${paperId}/translations${qs}`
+    `/api/papers/${paperId}/translations?${sp.toString()}`
   );
   return res.items;
 }
@@ -601,9 +775,10 @@ export async function listTranslationsApi(
 export async function getTranslatePreviewApi(
   paperId: string,
   scope: "chapter" | "paper",
-  chapterId?: string | null
+  chapterId?: string | null,
+  engine: "default" | "ai" = "default"
 ): Promise<TranslatePreview> {
-  const sp = new URLSearchParams({ scope });
+  const sp = new URLSearchParams({ scope, engine });
   if (chapterId) sp.set("chapter_id", chapterId);
   return apiFetch<TranslatePreview>(`/api/papers/${paperId}/translate-preview?${sp.toString()}`);
 }
@@ -612,46 +787,78 @@ export async function translateChapterApi(
   paperId: string,
   chapterId: string,
   force = false,
-  engine: "default" | "ai" = "default"
+  engine: "default" | "ai" = "default",
+  mtConsent = false
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chapter_id: chapterId, force, engine }),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chapter_id: chapterId,
+        force,
+        engine,
+        ...(engine === "default" && mtConsent ? { mt_consent: true } : {}),
+      }),
+    },
+    { useLlmAuth: engine === "ai", useSelectedModel: engine === "ai" }
+  );
 }
 
 export async function translatePaperApi(
   paperId: string,
   force = false,
-  engine: "default" | "ai" = "default"
+  engine: "default" | "ai" = "default",
+  mtConsent = false
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope: "paper", force, engine }),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: "paper",
+        force,
+        engine,
+        ...(engine === "default" && mtConsent ? { mt_consent: true } : {}),
+      }),
+    },
+    { useLlmAuth: engine === "ai", useSelectedModel: engine === "ai" }
+  );
 }
 
 export async function translateParagraphApi(
   paperId: string,
   paragraphId: string,
-  engine: "default" | "ai" = "default"
+  engine: "default" | "ai" = "default",
+  mtConsent = false
 ): Promise<{ job_id: string }> {
-  return apiFetch<{ job_id: string }>(`/api/papers/${paperId}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paragraph_id: paragraphId, force: true, engine }),
-  });
+  return apiFetch<{ job_id: string }>(
+    `/api/papers/${paperId}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        paragraph_id: paragraphId,
+        force: true,
+        engine,
+        ...(engine === "default" && mtConsent ? { mt_consent: true } : {}),
+      }),
+    },
+    { useLlmAuth: engine === "ai", useSelectedModel: engine === "ai" }
+  );
 }
 
 export async function updateTranslationApi(
   paperId: string,
   paragraphId: string,
-  text: string
+  text: string,
+  engine: "default" | "ai" = "default"
 ): Promise<TranslationEntry> {
+  const sp = new URLSearchParams({ engine });
   const res = await apiFetch<{ translation: TranslationEntry }>(
-    `/api/papers/${paperId}/translations/${paragraphId}`,
+    `/api/papers/${paperId}/translations/${paragraphId}?${sp.toString()}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -661,6 +868,13 @@ export async function updateTranslationApi(
   return res.translation;
 }
 
-export function getTranslatedPdfUrl(paperId: string, version: number, download = false): string {
-  return `/api/papers/${paperId}/translated-pdf?v=${version}${download ? "&download=1" : ""}`;
+export function getTranslatedPdfUrl(
+  paperId: string,
+  version: number,
+  download = false,
+  engine: "default" | "ai" = "default"
+): string {
+  const sp = new URLSearchParams({ v: String(version), engine });
+  if (download) sp.set("download", "1");
+  return buildApiUrl(`/api/papers/${paperId}/translated-pdf?${sp.toString()}`);
 }

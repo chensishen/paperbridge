@@ -13,6 +13,7 @@ export interface InlineTranslationResult {
 interface SelectionToolbarProps {
   selection: SelectionState;
   translateEngine: TranslateEngine;
+  llmDisabled?: boolean;
   onChangeTranslateEngine: (engine: TranslateEngine) => void;
   onAction: (action: "explain" | "ask") => void;
   onTranslateInline: (
@@ -29,6 +30,7 @@ interface SelectionToolbarProps {
 export function SelectionToolbar({
   selection,
   translateEngine,
+  llmDisabled = false,
   onChangeTranslateEngine,
   onAction,
   onTranslateInline,
@@ -269,22 +271,24 @@ export function SelectionToolbar({
         <button
           type="button"
           data-pb-toolbar-primary="1"
-          aria-disabled={unresolved || selection.resolving}
+          aria-disabled={unresolved || selection.resolving || llmDisabled}
+          title={llmDisabled ? "当前已禁用模型功能，无法使用 AI 解释" : undefined}
           onClick={() => {
-            if (!unresolved && !selection.resolving) onAction("explain");
+            if (!unresolved && !selection.resolving && !llmDisabled) onAction("explain");
           }}
-          style={btnStyle(unresolved || selection.resolving, "primary")}
+          style={btnStyle(unresolved || selection.resolving || llmDisabled, "primary")}
         >
           解释
         </button>
         <button
           type="button"
           data-pb-toolbar-primary="1"
-          aria-disabled={unresolved || selection.resolving}
+          aria-disabled={unresolved || selection.resolving || llmDisabled}
+          title={llmDisabled ? "当前已禁用模型功能，无法使用 AI 提问" : undefined}
           onClick={() => {
-            if (!unresolved && !selection.resolving) onAction("ask");
+            if (!unresolved && !selection.resolving && !llmDisabled) onAction("ask");
           }}
-          style={btnStyle(unresolved || selection.resolving)}
+          style={btnStyle(unresolved || selection.resolving || llmDisabled)}
         >
           提问
         </button>
@@ -553,7 +557,7 @@ export function SelectionToolbar({
                 fontSize: "0.82rem",
               }}
             >
-              正在使用{translateEngine === "ai" ? " AI " : "默认翻译系统"}翻译…
+              正在使用{translateEngine === "ai" ? " AI 大模型" : "默认机器翻译（不调用大模型）"}翻译…
             </div>
           ) : translationError ? (
             <div

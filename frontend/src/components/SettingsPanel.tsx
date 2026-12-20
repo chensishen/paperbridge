@@ -2,15 +2,27 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   DeletionRecord,
   listDeletionsApi,
+  LlmAccessMode,
   PaperSummary,
   ProviderSettings,
   ReadingOrder,
   retryDeletionApi,
   revokeConsentApi,
 } from "../api/client";
+import { LlmAuthStatus } from "../api/llmAuth";
+import {
+  ModelPickerContent,
+  resolveEffectiveModelName,
+  useLlmModelSelection,
+} from "./ModelSelector";
 
 interface SettingsPanelProps {
   providerSettings: ProviderSettings | null;
+  llmAccess: LlmAccessMode;
+  llmUnlocked: boolean;
+  authStatus: LlmAuthStatus;
+  authNotice: string | null;
+  expiresAt: number | null;
   papers: PaperSummary[];
   currentPaper: PaperSummary | null;
   readingOrder: ReadingOrder;
@@ -19,6 +31,10 @@ interface SettingsPanelProps {
   onToggleSingleKey: (enabled: boolean) => void;
   onReparsePaper: (order: ReadingOrder) => Promise<void>;
   onRefreshProvider: () => Promise<void>;
+  onUnlockWithPassword: (password: string) => Promise<void>;
+  onRelockLlm: () => void;
+  mtSessionConsent?: boolean;
+  onRevokeMtConsent?: () => void;
   onRequestDeletePaper: (paper: PaperSummary) => void;
   onAnnounce: (msg: string) => void;
   onClose: () => void;
@@ -26,6 +42,11 @@ interface SettingsPanelProps {
 
 export function SettingsPanel({
   providerSettings,
+  llmAccess,
+  llmUnlocked,
+  authStatus,
+  authNotice,
+  expiresAt,
   papers,
   currentPaper,
   readingOrder,
@@ -34,6 +55,10 @@ export function SettingsPanel({
   onToggleSingleKey,
   onReparsePaper,
   onRefreshProvider,
+  onUnlockWithPassword,
+  onRelockLlm,
+  mtSessionConsent = false,
+  onRevokeMtConsent,
   onRequestDeletePaper,
   onAnnounce,
   onClose,
@@ -42,7 +67,26 @@ export function SettingsPanel({
   const [loadingDeletions, setLoadingDeletions] = useState(false);
   const [draftOrder, setDraftOrder] = useState<ReadingOrder>(readingOrder);
   const [theme, setTheme] = useState<string>(() => document.documentElement.getAttribute("data-theme") || "auto");
+  const [unlockPassword, setUnlockPassword] = useState("");
+  const [unlockSubmitting, setUnlockSubmitting] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
   const pollCountRef = useRef(0);
+  const modelSnap = useLlmModelSelection();
+  const canSelectModel =
+    llmUnlocked &&
+    Boolean(providerSettings?.configured) &&
+    (llmAccess === "password" || Boolean(providerSettings?.is_cloud));
+  const activeModelDisplay = providerSettings
+    ? canSelectModel
+      ? resolveEffectiveModelName(providerSettings, modelSnap)
+      : providerSettings.model
+    : null;
+
+  useEffect(() => {
+    return () => {
+      setUnlockPassword("");
+    };
+  }, []);
 
   useEffect(() => {
     setDraftOrder(readingOrder);
@@ -188,9 +232,11 @@ export function SettingsPanel({
       );
     }
     const reasonText =
-      rec.error_message && rec.error_message.includes("未提供删除接口")
-        ? "提供方未提供删除接口"
-        : "无需云端删除";
+      rec.error_message && rec.error_message.includes("无法保证从远端删除")
+        ? rec.error_message
+        : rec.error_message && rec.error_message.includes("未提供删除接口")
+          ? "提供方未提供删除接口"
+          : "无需云端删除";
     return (
       <span
         style={{
@@ -256,13 +302,265 @@ export function SettingsPanel({
               gap: "6px",
             }}
           >
-            <div>
+            <div style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>
               当前提供方：<strong>{providerSettings?.name ?? "mock"}</strong>
               {providerSettings?.api_format ? `（协议：${providerSettings.api_format}）` : ""}
-              {providerSettings?.model ? ` · 模型：${providerSettings.model}` : ""}
+              {activeModelDisplay ? ` · 模型：${activeModelDisplay}` : ""}
             </div>
             <div>
               配置状态：{providerSettings?.configured ? "✓ 已就绪" : "⚠ 未完成配置（请检查后端环境变量）"}
+            </div>
+            {canSelectModel && (
+              <div data-testid="pb-settings-model-section" className="pb-model-inline-box">
+                <ModelPickerContent providerSettings={providerSettings} onAnnounce={onAnnounce} />
+              </div>
+            )}
+            <div
+              data-testid="pb-settings-llm-access"
+              style={{
+                paddingTop: "4px",
+                borderTop: "1px solid var(--pb-border-subtle)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}
+            >
+              {llmAccess === "open" && (
+                <div>访问权限：开放访问（无密码演示模式）</div>
+              )}
+              {llmAccess === "disabled" && (
+                <div style={{ color: "var(--pb-warn)", fontWeight: 600 }}>
+                  {providerSettings?.password_store_corrupted
+                    ? "访问权限：已禁用（访问密码存储文件 llm_password.json 已损坏，请管理员停机删除该文件并重启服务恢复）"
+                    : "访问权限：已禁用（服务端未配置 PB_LLM_PASSWORD 或模型未就绪）"}
+                </div>
+              )}
+              {llmAccess === "password" && (
+                <>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span>
+                      访问权限：密码保护 ·{" "}
+                      <strong
+                        style={{
+                          color: llmUnlocked
+                            ? "var(--pb-success)"
+                            : authStatus === "expired"
+                              ? "var(--pb-danger)"
+                              : "var(--pb-warn)",
+                        }}
+                      >
+                        {llmUnlocked
+                          ? `已解锁（令牌仅存于内存${
+                              expiresAt
+                                ? `，剩余约 ${Math.max(1, Math.ceil((expiresAt - Date.now()) / 60000))} 分钟`
+                                : ""
+                            }）`
+                          : authStatus === "expired"
+                            ? "令牌已过期，请重新解锁"
+                            : "未解锁"}
+                      </strong>
+                    </span>
+                    {llmUnlocked && (
+                      <button
+                        type="button"
+                        data-testid="pb-settings-relock-btn"
+                        onClick={() => {
+                          setUnlockPassword("");
+                          setUnlockError(null);
+                          onRelockLlm();
+                        }}
+                        style={{
+                          minHeight: "28px",
+                          padding: "3px 10px",
+                          borderRadius: "5px",
+                          border: "1px solid var(--pb-border)",
+                          background: "var(--pb-surface)",
+                          color: "var(--pb-text)",
+                          cursor: "pointer",
+                          fontSize: "0.8rem",
+                        }}
+                      >
+                        重新锁定
+                      </button>
+                    )}
+                  </div>
+                  {!llmUnlocked && (
+                    <>
+                      {authNotice && (
+                        <div style={{ fontSize: "0.78rem", color: "var(--pb-warn)" }}>
+                          {authNotice}
+                        </div>
+                      )}
+                      <div style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)" }}>
+                        支持输入共享访问密码，或管理员在后台签发的 pbllm_ 限时令牌。
+                      </div>
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (unlockSubmitting) return;
+                          const pwd = unlockPassword;
+                          if (!pwd.trim()) {
+                            setUnlockError("请输入访问密码或 pbllm_ 限时令牌。");
+                            return;
+                          }
+                          setUnlockSubmitting(true);
+                          setUnlockError(null);
+                          try {
+                            await onUnlockWithPassword(pwd);
+                            setUnlockPassword("");
+                          } catch (err) {
+                            setUnlockPassword("");
+                            setUnlockError(err instanceof Error ? err.message : "解锁失败，请重试。");
+                          } finally {
+                            setUnlockSubmitting(false);
+                          }
+                        }}
+                        style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}
+                      >
+                        <input
+                          type="password"
+                          data-testid="pb-settings-unlock-password"
+                          aria-label="访问密码或限时令牌"
+                          autoComplete="off"
+                          placeholder="输入访问密码或 pbllm_ 限时令牌（不保存）"
+                          value={unlockPassword}
+                          disabled={unlockSubmitting}
+                          onChange={(e) => setUnlockPassword(e.target.value)}
+                          style={{
+                            flex: 1,
+                            minWidth: "160px",
+                            minHeight: "30px",
+                            padding: "3px 8px",
+                            borderRadius: "5px",
+                            border: "1px solid var(--pb-border)",
+                            background: "var(--pb-surface)",
+                            color: "var(--pb-text)",
+                            fontSize: "0.82rem",
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          data-testid="pb-settings-unlock-btn"
+                          disabled={unlockSubmitting}
+                          style={{
+                            minHeight: "30px",
+                            padding: "3px 12px",
+                            borderRadius: "5px",
+                            border: "none",
+                            background: "var(--pb-accent)",
+                            color: "var(--pb-accent-contrast)",
+                            fontWeight: 600,
+                            fontSize: "0.8rem",
+                            cursor: unlockSubmitting ? "wait" : "pointer",
+                          }}
+                        >
+                          {unlockSubmitting ? "验证中…" : "解锁"}
+                        </button>
+                      </form>
+                      {unlockError && (
+                        <div
+                          role="alert"
+                          data-testid="pb-settings-unlock-error"
+                          style={{ fontSize: "0.78rem", color: "var(--pb-danger)" }}
+                        >
+                          {unlockError}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+              {providerSettings?.admin_enabled ? (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    paddingTop: "6px",
+                    borderTop: "1px dashed var(--pb-border-subtle)",
+                  }}
+                >
+                  <span style={{ fontSize: "0.78rem", color: "var(--pb-text-muted)" }}>
+                    管理后台（令牌与访问控制）
+                  </span>
+                  <a
+                    href="#/admin"
+                    data-testid="pb-settings-admin-link"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      onClose();
+                      if (window.location.hash !== "#/admin") {
+                        window.location.hash = "#/admin";
+                      }
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      minHeight: "28px",
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "1px solid var(--pb-border)",
+                      background: "var(--pb-surface)",
+                      color: "var(--pb-accent)",
+                      fontWeight: 600,
+                      fontSize: "0.78rem",
+                      textDecoration: "none",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    进入管理后台
+                  </a>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    paddingTop: "6px",
+                    borderTop: "1px dashed var(--pb-border-subtle)",
+                  }}
+                >
+                  <span style={{ fontSize: "0.78rem", color: "var(--pb-text-muted)" }}>
+                    共享访问密码
+                  </span>
+                  <a
+                    href="#/password"
+                    data-testid="pb-settings-password-link"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      onClose();
+                      if (window.location.hash !== "#/password") {
+                        window.location.hash = "#/password";
+                      }
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      minHeight: "28px",
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "1px solid var(--pb-border)",
+                      background: "var(--pb-surface)",
+                      color: providerSettings?.password_management ? "var(--pb-accent)" : "var(--pb-text)",
+                      fontWeight: 600,
+                      fontSize: "0.78rem",
+                      textDecoration: "none",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    密码管理
+                  </a>
+                </div>
+              )}
             </div>
             {providerSettings?.is_cloud && (
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -295,6 +593,30 @@ export function SettingsPanel({
                     }}
                   >
                     撤销授权
+                  </button>
+                )}
+              </div>
+            )}
+            {mtSessionConsent && (
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <span>默认机器翻译外发（Google Translate / MyMemory）：本次会话已允许</span>
+                {onRevokeMtConsent && (
+                  <button
+                    type="button"
+                    data-testid="pb-revoke-mt-consent-btn"
+                    onClick={onRevokeMtConsent}
+                    style={{
+                      minHeight: "28px",
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "1px solid var(--pb-danger)",
+                      background: "var(--pb-surface)",
+                      color: "var(--pb-danger)",
+                      cursor: "pointer",
+                      fontSize: "0.8rem",
+                    }}
+                  >
+                    撤销外发授权
                   </button>
                 )}
               </div>

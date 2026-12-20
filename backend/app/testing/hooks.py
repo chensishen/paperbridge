@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from app.clock import now, set_override_now
 from app.errors import AppError
+from app.qa.default_mt import reset_default_mt_cooldown
 from app.testing.fake_cloud import fake_cloud_state
 
 router = APIRouter(prefix="/api/_test", tags=["test-hooks"])
@@ -31,11 +32,43 @@ class SetProviderPayload(BaseModel):
     gemini_model: str = ""
     confirm_chars: int | None = None
     model_timeout_sec: float | None = None
+    llm_password: str | None = None
+    password_management: bool | None = None
+    llm_token_ttl_sec: int | None = None
+    admin_username: str | None = None
+    admin_password: str | None = None
+    admin_token_ttl_sec: int | None = None
 
 
 @router.post("/set-provider")
 async def set_test_provider(payload: SetProviderPayload, request: Request) -> dict[str, Any]:
     cur = request.app.state.settings
+    new_password = cur.llm_password if payload.llm_password is None else payload.llm_password.strip()
+    new_password_management = (
+        cur.password_management
+        if payload.password_management is None
+        else payload.password_management
+    )
+    new_ttl = (
+        max(1, int(payload.llm_token_ttl_sec))
+        if payload.llm_token_ttl_sec is not None
+        else cur.llm_token_ttl_sec
+    )
+    new_admin_username = (
+        cur.admin_username
+        if payload.admin_username is None
+        else (payload.admin_username.strip() or "admin")
+    )
+    new_admin_password = (
+        cur.admin_password
+        if payload.admin_password is None
+        else payload.admin_password.strip()
+    )
+    new_admin_ttl = (
+        max(1, int(payload.admin_token_ttl_sec))
+        if payload.admin_token_ttl_sec is not None
+        else cur.admin_token_ttl_sec
+    )
     updated = replace(
         cur,
         provider=payload.provider,
@@ -55,9 +88,22 @@ async def set_test_provider(payload: SetProviderPayload, request: Request) -> di
             if payload.model_timeout_sec is not None
             else cur.model_timeout_sec
         ),
+        llm_password=new_password,
+        password_management=new_password_management,
+        llm_token_ttl_sec=new_ttl,
+        admin_username=new_admin_username,
+        admin_password=new_admin_password,
+        admin_token_ttl_sec=new_admin_ttl,
     )
     request.app.state.settings = updated
     request.app.state.deletion_service.settings = updated
+    if payload.llm_password is not None and new_password != cur.llm_password:
+        request.app.state.llm_access.invalidate_llm_tokens()
+    if (
+        (payload.admin_password is not None and new_admin_password != cur.admin_password)
+        or (payload.admin_username is not None and new_admin_username != cur.admin_username)
+    ):
+        request.app.state.llm_access.invalidate_admin_tokens()
     return {
         "ok": True,
         "provider": updated.provider,
@@ -73,7 +119,9 @@ async def reset_test_db(request: Request) -> dict[str, Any]:
     job_manager = request.app.state.job_manager
     await job_manager.shutdown()
     set_override_now(None)
+    reset_default_mt_cooldown()
     fake_cloud_state.reset()
+    request.app.state.llm_access.reset()
     # Reset provider back to mock cleanly between E2E tests
     reset_settings = replace(
         settings,
@@ -90,9 +138,15 @@ async def reset_test_db(request: Request) -> dict[str, Any]:
         gemini_model="",
         confirm_chars=50000,
         model_timeout_sec=55.0,
+        llm_password=getattr(request.app.state, "initial_llm_password", ""),
+        password_management=getattr(request.app.state, "initial_password_management", False),
+        admin_username=getattr(request.app.state, "initial_admin_username", "admin"),
+        admin_password=getattr(request.app.state, "initial_admin_password", ""),
+        admin_token_ttl_sec=getattr(request.app.state, "initial_admin_token_ttl_sec", 1800),
     )
     request.app.state.settings = reset_settings
     request.app.state.deletion_service.settings = reset_settings
+    settings.llm_password_file.unlink(missing_ok=True)
     with db.write_tx() as conn:
         for tbl in (
             "deletion_requests",

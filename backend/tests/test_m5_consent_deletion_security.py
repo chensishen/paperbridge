@@ -16,6 +16,7 @@ from tests.helpers import (
     import_pdf_file,
     make_test_app,
     make_test_settings,
+    unlock_headers,
     wait_for_job,
 )
 
@@ -23,10 +24,11 @@ from tests.helpers import (
 def test_t40_t41_cloud_consent_enforcement_and_session_expiry(tmp_path: Path) -> None:
     ensure_fixtures()
     fake_cloud_state.reset()
-    settings = make_test_settings(tmp_path, provider="fake_cloud")
+    settings = make_test_settings(tmp_path, provider="fake_cloud", llm_password="test-cloud-pass")
     app1 = create_app(settings)
 
     with TestClient(app1) as client:
+        auth = unlock_headers(client, "test-cloud-pass")
         _, job = import_pdf_file(client, FIXTURES_DIR / "paper_outline.pdf")
         pid = job["result"]["paper_id"]
         anc = client.post(
@@ -38,6 +40,7 @@ def test_t40_t41_cloud_consent_enforcement_and_session_expiry(tmp_path: Path) ->
         r_no_consent = client.post(
             f"/api/papers/{pid}/ask",
             json={"question": "Layers?", "scope_type": "selection", "anchor": anc},
+            headers=auth,
         )
         assert r_no_consent.status_code == 202
         j_denied = wait_for_job(client, r_no_consent.json()["job_id"])
@@ -53,6 +56,7 @@ def test_t40_t41_cloud_consent_enforcement_and_session_expiry(tmp_path: Path) ->
         r_ok = client.post(
             f"/api/papers/{pid}/ask",
             json={"question": "Layers?", "scope_type": "selection", "anchor": anc},
+            headers=auth,
         )
         j_ok = wait_for_job(client, r_ok.json()["job_id"])
         assert j_ok["status"] == "succeeded"
@@ -115,11 +119,12 @@ def test_t48_t49_cors_and_log_response_secret_isolation(tmp_path: Path, caplog) 
 def test_t69_paper_deletion_four_remote_states_and_cleanup(tmp_path: Path) -> None:
     ensure_fixtures()
     fake_cloud_state.reset()
-    app = make_test_app(tmp_path, provider="fake_cloud")
+    app = make_test_app(tmp_path, provider="fake_cloud", llm_password="test-cloud-pass")
     settings = app.state.settings
     db = app.state.db
 
     with TestClient(app) as client:
+        auth = unlock_headers(client, "test-cloud-pass")
         # (a) Never sent to cloud -> remote_status = not_applicable
         _, job_a = import_pdf_file(client, FIXTURES_DIR / "paper_flat.pdf")
         pid_a = job_a["result"]["paper_id"]
@@ -138,12 +143,17 @@ def test_t69_paper_deletion_four_remote_states_and_cleanup(tmp_path: Path) -> No
         pid_b = job_b["result"]["paper_id"]
         wait_for_job(
             client,
-            client.post(f"/api/papers/{pid_b}/ask", json={"question": "Summary?", "scope_type": "paper"}).json()["job_id"],
+            client.post(
+                f"/api/papers/{pid_b}/ask",
+                json={"question": "Summary?", "scope_type": "paper"},
+                headers=auth,
+            ).json()["job_id"],
         )
         # Start a slow running job on pid_b to verify delete cancels active jobs and deletes jobs rows!
         r_slow = client.post(
             f"/api/papers/{pid_b}/ask",
             json={"question": "Wait [[mock:slow]]", "scope_type": "paper"},
+            headers=auth,
         )
         assert r_slow.status_code == 202
         time.sleep(0.1)
@@ -164,7 +174,11 @@ def test_t69_paper_deletion_four_remote_states_and_cleanup(tmp_path: Path) -> No
         pid_c = job_c["result"]["paper_id"]
         wait_for_job(
             client,
-            client.post(f"/api/papers/{pid_c}/ask", json={"question": "Q", "scope_type": "paper"}).json()["job_id"],
+            client.post(
+                f"/api/papers/{pid_c}/ask",
+                json={"question": "Q", "scope_type": "paper"},
+                headers=auth,
+            ).json()["job_id"],
         )
         client.post(
             "/api/_test/fake-cloud",
@@ -184,7 +198,11 @@ def test_t69_paper_deletion_four_remote_states_and_cleanup(tmp_path: Path) -> No
         pid_d = job_d["result"]["paper_id"]
         wait_for_job(
             client,
-            client.post(f"/api/papers/{pid_d}/ask", json={"question": "Q", "scope_type": "paper"}).json()["job_id"],
+            client.post(
+                f"/api/papers/{pid_d}/ask",
+                json={"question": "Q", "scope_type": "paper"},
+                headers=auth,
+            ).json()["job_id"],
         )
         client.post("/api/_test/fake-cloud", json={"supports_remote_deletion": False})
         del_d = client.delete(f"/api/papers/{pid_d}").json()

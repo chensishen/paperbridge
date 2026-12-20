@@ -55,8 +55,10 @@ test("T-40, T-42, T-43, T-68, T-69(E): cloud consent lifecycle, draft retention,
   await request.post("/api/_test/reset-db");
   const paperId = await importFixture(request, "paper_outline.pdf");
 
-  // Switch backend to fake_cloud for consent & remote deletion testing
-  await request.post("/api/_test/set-provider", { data: { provider: "fake_cloud" } });
+  // Switch backend to fake_cloud with test password for unlock, consent & remote deletion testing
+  await request.post("/api/_test/set-provider", {
+    data: { provider: "fake_cloud", llm_password: "e2e-cloud-password" },
+  });
   await request.post("/api/_test/fake-cloud", {
     data: { reset: true, request_status: "pending", check_status: "confirmed" },
   });
@@ -64,11 +66,24 @@ test("T-40, T-42, T-43, T-68, T-69(E): cloud consent lifecycle, draft retention,
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await expect(page.getByTestId("pb-pdf-page-1")).toBeVisible();
+  await expect(page.getByTestId("pb-llm-locked-banner")).toBeVisible();
 
-  // T-40: without consent, submitting pops ConsentDialog; denying yields CONSENT_DENIED while reading/search stay usable (T-42)
+  // Verify wrong password is rejected, then valid password unlocks and triggers cloud consent
   await page.getByTestId("pb-scope-radio-paper").click();
   await page.getByTestId("pb-ask-input").fill("What is BridgeNet?");
   await page.getByTestId("pb-ask-submit-btn").click();
+
+  const unlockDlg = page.getByTestId("pb-unlock-dialog");
+  await expect(unlockDlg).toBeVisible();
+  await page.getByTestId("pb-unlock-password-input").fill("wrong-password");
+  await page.getByTestId("pb-unlock-submit-btn").click();
+  await expect(page.getByTestId("pb-unlock-error")).toBeVisible();
+
+  await page.getByTestId("pb-unlock-password-input").fill("e2e-cloud-password");
+  await page.getByTestId("pb-unlock-submit-btn").click();
+  await expect(unlockDlg).toHaveCount(0);
+
+  // T-40: without consent, submitting pops ConsentDialog; denying yields CONSENT_DENIED while reading/search stay usable (T-42)
   const consentDlg = page.getByTestId("pb-consent-dialog");
   await expect(consentDlg).toBeVisible();
   await expect(consentDlg).toContainText("fake_cloud");

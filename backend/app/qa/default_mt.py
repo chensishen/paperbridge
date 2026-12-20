@@ -4,14 +4,49 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 import httpx
 
 logger = logging.getLogger("paperbridge.default_mt")
 
+_QUERY_PARAM_RE = re.compile(r"\?[^\s\"']+")
+
+
+class _QueryRedactFilter(logging.Filter):
+    """Ensure external MT query parameters are never emitted into logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return False
+        if "?" in rendered:
+            record.msg = _QUERY_PARAM_RE.sub("?[REDACTED]", rendered)
+            record.args = ()
+        return True
+
+
+def _ensure_http_client_log_guard() -> None:
+    for name in ("httpx", "httpcore"):
+        ext_logger = logging.getLogger(name)
+        if ext_logger.level == logging.NOTSET or ext_logger.level < logging.WARNING:
+            ext_logger.setLevel(logging.WARNING)
+        if not any(isinstance(f, _QueryRedactFilter) for f in ext_logger.filters):
+            ext_logger.addFilter(_QueryRedactFilter())
+
+
+_ensure_http_client_log_guard()
+
 # Short-circuit cooldown when external MT endpoints are unreachable so offline/LAN environments never stall
 _mt_unavailable_until: float = 0.0
+
+
+def reset_default_mt_cooldown() -> None:
+    """Clear the short-circuit cooldown timer (used by tests and reset hooks)."""
+    global _mt_unavailable_until
+    _mt_unavailable_until = 0.0
 
 
 async def _try_google(client: httpx.AsyncClient, cleaned: str) -> str | None:
@@ -37,7 +72,7 @@ async def _try_google(client: httpx.AsyncClient, cleaned: str) -> str | None:
                 if joined:
                     return joined
     except Exception as exc:  # noqa: BLE001
-        logger.debug("default_mt google endpoint unavailable: %s", exc)
+        logger.debug("default_mt google endpoint unavailable err_type=%s", type(exc).__name__)
     return None
 
 
@@ -55,7 +90,7 @@ async def _try_mymemory(client: httpx.AsyncClient, cleaned: str) -> str | None:
             if txt and "MYMEMORY WARNING" not in txt.upper():
                 return txt
     except Exception as exc:  # noqa: BLE001
-        logger.debug("default_mt mymemory endpoint unavailable: %s", exc)
+        logger.debug("default_mt mymemory endpoint unavailable err_type=%s", type(exc).__name__)
     return None
 
 
@@ -94,6 +129,7 @@ async def translate_with_default_system(
     httpx.AsyncClient during batch translation to eliminate per-paragraph TLS handshakes.
     """
     global _mt_unavailable_until
+    _ensure_http_client_log_guard()
     cleaned = text.strip()
     if not cleaned:
         return ""

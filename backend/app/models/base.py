@@ -2,8 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
+
+_SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+
+
+def is_safe_model_id(value: Any) -> bool:
+    """Return True iff value is a safe printable ASCII model ID without traversal or controls."""
+    if not isinstance(value, str):
+        return False
+    if not value or len(value) > 128 or not value.isascii():
+        return False
+    if not _SAFE_MODEL_ID_RE.fullmatch(value):
+        return False
+    if ".." in value or "//" in value or value.endswith("/"):
+        return False
+    return all(segment not in ("", ".", "..") for segment in value.split("/"))
 
 
 @dataclass

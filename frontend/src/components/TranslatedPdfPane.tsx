@@ -65,6 +65,8 @@ interface TranslatedPdfPaneProps {
   currentPage: number;
   scale: number;
   providerSettings: ProviderSettings | null;
+  llmDisabled?: boolean;
+  llmLocked?: boolean;
   readingOrder: ReadingOrder;
   reparsingPaper: boolean;
   translateEngine: TranslateEngine;
@@ -72,6 +74,14 @@ interface TranslatedPdfPaneProps {
   onCloseMenu: () => void;
   onChangeTranslateEngine: (engine: TranslateEngine) => void;
   onReparsePaper: (order: ReadingOrder) => Promise<void>;
+  onEnsureLlmUnlocked?: (reason?: string) => Promise<boolean>;
+  onHandleLlmApiError?: (err: unknown) => "password_required" | "disabled" | "other";
+  onLlmTokenExpired?: (msg?: string | null) => void;
+  onEnsureMtConsent?: (
+    scopeLabel: string,
+    paragraphCount: number,
+    charCount: number
+  ) => Promise<boolean>;
   withCloudConsent: (
     scopeLabel: string,
     paragraphCount: number,
@@ -242,6 +252,8 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       currentPage,
       scale,
       providerSettings,
+      llmDisabled = false,
+      llmLocked = false,
       readingOrder,
       reparsingPaper,
       translateEngine,
@@ -249,6 +261,10 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       onCloseMenu,
       onChangeTranslateEngine,
       onReparsePaper,
+      onEnsureLlmUnlocked,
+      onHandleLlmApiError,
+      onLlmTokenExpired,
+      onEnsureMtConsent,
       withCloudConsent,
       onSyncScrollTop,
       getLeaderScrollTop,
@@ -263,6 +279,8 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     const lastExternalTopRef = useRef<number>(-1);
     const syncRafRef = useRef<number | null>(null);
     const pendingExternalTopRef = useRef<number | null>(null);
+    const translationFetchSeqRef = useRef<number>(0);
+    const prevEngineRef = useRef<TranslateEngine>(translateEngine);
 
     const [pdfVersion, setPdfVersion] = useState<number>(1);
     const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -352,8 +370,10 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     useImperativeHandle(ref, () => ({ syncScrollTop }), [syncScrollTop]);
 
     const refreshTranslationMap = useCallback(async () => {
+      const seq = ++translationFetchSeqRef.current;
       try {
-        const items = await listTranslationsApi(paper.id);
+        const items = await listTranslationsApi(paper.id, undefined, translateEngine);
+        if (translationFetchSeqRef.current !== seq) return;
         const map = new Map<string, BilingualParagraphItem>();
         for (const it of items) {
           map.set(it.paragraph_id, it);
@@ -362,7 +382,22 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       } catch {
         // ignore transient error
       }
-    }, [paper.id]);
+    }, [paper.id, translateEngine]);
+
+    // Clear stale edits/previews/map and bump PDF version immediately when translation engine switches
+    useEffect(() => {
+      if (prevEngineRef.current !== translateEngine) {
+        prevEngineRef.current = translateEngine;
+        setTranslationMap(new Map());
+        setEditingPara(null);
+        setEditDraft("");
+        setEditError(null);
+        setPaperConfirmPreview(null);
+        setExtraCloudConfirmPreview(null);
+        setStatusError(null);
+        setPdfVersion((v) => v + 1);
+      }
+    }, [translateEngine]);
 
     const refreshGlossary = useCallback(async () => {
       try {
@@ -378,14 +413,14 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       void refreshGlossary();
     }, [refreshTranslationMap, refreshGlossary, chapters]);
 
-    // Load generated Chinese-replaced PDF via PDF.js whenever paper or pdfVersion changes
+    // Load generated Chinese-replaced PDF via PDF.js whenever paper, engine, or pdfVersion changes
     useEffect(() => {
       if (paper.file_missing) {
         return;
       }
       let cancelled = false;
       setPdfLoading(true);
-      const url = getTranslatedPdfUrl(paper.id, pdfVersion, false);
+      const url = getTranslatedPdfUrl(paper.id, pdfVersion, false, translateEngine);
       const loadingTask = getDocument({
         url,
         cMapUrl: "/pdfjs/cmaps/",
@@ -427,7 +462,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
         cancelled = true;
         void loadingTask.destroy();
       };
-    }, [paper.id, paper.file_missing, pdfVersion, getLeaderScrollTop, syncScrollTop]);
+    }, [paper.id, paper.file_missing, pdfVersion, translateEngine, getLeaderScrollTop, syncScrollTop]);
 
     // Poll active batch translate job and refresh generated Chinese PDF progressively & on completion
     const activeJobId =
@@ -460,6 +495,9 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
             } else if (latest.status === "cancelled") {
               onAnnounce(latest.progress_text || "翻译任务已取消");
             } else {
+              if (latest.error?.code === "LLM_PASSWORD_REQUIRED") {
+                onLlmTokenExpired?.(latest.error.message);
+              }
               onAnnounce(latest.error?.message || "翻译失败");
             }
           } else if (curProg - lastPdfRefreshProgress >= 8) {
@@ -471,7 +509,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
         }
       }, 450);
       return () => window.clearInterval(timer);
-    }, [activeJobId, refreshTranslationMap, onAnnounce]);
+    }, [activeJobId, refreshTranslationMap, onAnnounce, onLlmTokenExpired]);
 
     const paragraphsByPage = useMemo(() => {
       const map = new Map<number, ParagraphItem[]>();
@@ -500,7 +538,8 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       [paragraphs]
     );
 
-    const providerNotReady = providerSettings ? !providerSettings.configured : false;
+    const aiNotReady = llmDisabled || (providerSettings ? !providerSettings.configured : false);
+    const translateActionDisabled = translateEngine === "ai" && aiNotReady;
 
     const handleTranslateCurrentChapter = async () => {
       const chId = selectedChapterId || activeChapterId || chapters[0]?.id;
@@ -510,24 +549,60 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       }
       setStatusError(null);
       onCloseMenu();
+      if (translateEngine === "ai" && aiNotReady) {
+        setStatusError("当前未启用大模型，无法使用 AI 翻译，请切换到「默认翻译系统」。");
+        return;
+      }
       try {
-        const preview = await getTranslatePreviewApi(paper.id, "chapter", chId);
-        const dispatch = async () => {
-          const { job_id } = await translateChapterApi(paper.id, chId, false, translateEngine);
-          const job = await getJob(job_id);
-          setActiveJob(job);
-          if (job.status === "succeeded") {
-            await refreshTranslationMap();
-            setPdfVersion((v) => v + 1);
+        if (translateEngine === "ai" && onEnsureLlmUnlocked) {
+          const ok = await onEnsureLlmUnlocked("AI 章节翻译受密码保护，请先解锁模型访问。");
+          if (!ok) return;
+        }
+        const isMock = providerSettings?.name === "mock";
+        const dispatch = async (mtConsent = false) => {
+          try {
+            const { job_id } = await translateChapterApi(
+              paper.id,
+              chId,
+              false,
+              translateEngine,
+              mtConsent
+            );
+            const job = await getJob(job_id);
+            setActiveJob(job);
+            if (job.status === "succeeded") {
+              await refreshTranslationMap();
+              setPdfVersion((v) => v + 1);
+            }
+          } catch (err) {
+            if (translateEngine === "ai" && onHandleLlmApiError?.(err) === "password_required") {
+              setStatusError("访问令牌已过期或未解锁，请重新输入密码解锁。");
+              return;
+            }
+            setStatusError(err instanceof Error ? err.message : "启动章节翻译失败。");
           }
         };
-        await withCloudConsent(
-          preview.scope_label,
-          preview.paragraph_count,
-          preview.char_count,
-          dispatch,
-          dispatch
-        );
+        if (translateEngine === "ai") {
+          const preview = await getTranslatePreviewApi(paper.id, "chapter", chId, "ai");
+          await withCloudConsent(
+            preview.scope_label,
+            preview.paragraph_count,
+            preview.char_count,
+            () => dispatch(false),
+            () => dispatch(false)
+          );
+        } else if (!isMock && onEnsureMtConsent) {
+          const preview = await getTranslatePreviewApi(paper.id, "chapter", chId, "default");
+          const ok = await onEnsureMtConsent(
+            preview.scope_label,
+            preview.paragraph_count,
+            preview.char_count
+          );
+          if (!ok) return;
+          await dispatch(true);
+        } else {
+          await dispatch(false);
+        }
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : "启动章节翻译失败。");
       }
@@ -536,8 +611,17 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     const handleClickPaperTranslate = async () => {
       setStatusError(null);
       onCloseMenu();
+      if (translateEngine === "ai" && aiNotReady) {
+        setStatusError("当前未启用大模型，无法使用 AI 翻译，请切换到「默认翻译系统」。");
+        return;
+      }
       try {
-        const preview = await getTranslatePreviewApi(paper.id, "paper");
+        const preview = await getTranslatePreviewApi(
+          paper.id,
+          "paper",
+          undefined,
+          translateEngine
+        );
         setPaperConfirmPreview(preview);
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : "获取全文翻译统计失败。");
@@ -545,9 +629,14 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     };
 
     const dispatchPaperTranslate = async (preview: TranslatePreview) => {
-      const dispatch = async () => {
+      if (translateEngine === "ai" && onEnsureLlmUnlocked) {
+        const ok = await onEnsureLlmUnlocked("AI 全文翻译受密码保护，请先解锁模型访问。");
+        if (!ok) return;
+      }
+      const isMock = providerSettings?.name === "mock";
+      const dispatch = async (mtConsent = false) => {
         try {
-          const { job_id } = await translatePaperApi(paper.id, false, translateEngine);
+          const { job_id } = await translatePaperApi(paper.id, false, translateEngine, mtConsent);
           const job = await getJob(job_id);
           setActiveJob(job);
           if (job.status === "succeeded") {
@@ -555,16 +644,32 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
             setPdfVersion((v) => v + 1);
           }
         } catch (err) {
+          if (translateEngine === "ai" && onHandleLlmApiError?.(err) === "password_required") {
+            setStatusError("访问令牌已过期或未解锁，请重新输入密码解锁。");
+            return;
+          }
           setStatusError(err instanceof Error ? err.message : "启动全文翻译失败。");
         }
       };
-      await withCloudConsent(
-        preview.scope_label,
-        preview.paragraph_count,
-        preview.char_count,
-        dispatch,
-        dispatch
-      );
+      if (translateEngine === "ai") {
+        await withCloudConsent(
+          preview.scope_label,
+          preview.paragraph_count,
+          preview.char_count,
+          () => dispatch(false),
+          () => dispatch(false)
+        );
+      } else if (!isMock && onEnsureMtConsent) {
+        const ok = await onEnsureMtConsent(
+          preview.scope_label,
+          preview.paragraph_count,
+          preview.char_count
+        );
+        if (!ok) return;
+        await dispatch(true);
+      } else {
+        await dispatch(false);
+      }
     };
 
     const handleAddGlossary = async (e: React.FormEvent) => {
@@ -617,7 +722,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
       setSavingEdit(true);
       setEditError(null);
       try {
-        await updateTranslationApi(paper.id, editingPara.id, trimmed);
+        await updateTranslationApi(paper.id, editingPara.id, trimmed, translateEngine);
         await refreshTranslationMap();
         setPdfVersion((v) => v + 1);
         setEditingPara(null);
@@ -632,32 +737,62 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
     const handleRetranslateEditingPara = async () => {
       if (!editingPara) return;
       setEditError(null);
+      if (translateEngine === "ai" && aiNotReady) {
+        setEditError("当前未启用大模型，无法使用 AI 重译，请切换到「默认翻译系统」。");
+        return;
+      }
+      if (translateEngine === "ai" && onEnsureLlmUnlocked) {
+        const ok = await onEnsureLlmUnlocked("AI 单段重译受密码保护，请先解锁模型访问。");
+        if (!ok) return;
+      }
       const targetPara = editingPara;
-      const dispatch = async () => {
+      const isMock = providerSettings?.name === "mock";
+      const dispatch = async (mtConsent = false) => {
         try {
-          const { job_id } = await translateParagraphApi(paper.id, targetPara.id, translateEngine);
+          const { job_id } = await translateParagraphApi(
+            paper.id,
+            targetPara.id,
+            translateEngine,
+            mtConsent
+          );
           const job = await getJob(job_id);
           setActiveJob(job);
           if (job.status === "succeeded") {
             await refreshTranslationMap();
             setPdfVersion((v) => v + 1);
-            const items = await listTranslationsApi(paper.id);
+            const items = await listTranslationsApi(paper.id, undefined, translateEngine);
             const found = items.find((i) => i.paragraph_id === targetPara.id);
             if (found?.translation?.text) {
               setEditDraft(found.translation.text);
             }
           }
         } catch (err) {
+          if (translateEngine === "ai" && onHandleLlmApiError?.(err) === "password_required") {
+            setEditError("访问令牌已过期或未解锁，请重新输入密码解锁。");
+            return;
+          }
           setEditError(err instanceof Error ? err.message : "单段重译失败。");
         }
       };
-      await withCloudConsent(
-        `单段重译 · 第 ${targetPara.page} 页`,
-        1,
-        targetPara.text.length,
-        dispatch,
-        dispatch
-      );
+      if (translateEngine === "ai") {
+        await withCloudConsent(
+          `单段重译 · 第 ${targetPara.page} 页`,
+          1,
+          targetPara.text.length,
+          () => dispatch(false),
+          () => dispatch(false)
+        );
+      } else if (!isMock && onEnsureMtConsent) {
+        const ok = await onEnsureMtConsent(
+          `单段重译 · 第 ${targetPara.page} 页`,
+          1,
+          targetPara.text.length
+        );
+        if (!ok) return;
+        await dispatch(true);
+      } else {
+        await dispatch(false);
+      }
     };
 
     // Sync editDraft when a single-paragraph retranslate job finishes while dialog stays open
@@ -767,7 +902,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               <button
                 type="button"
                 data-testid="pb-translate-chapter-btn"
-                disabled={providerNotReady || paper.file_missing}
+                disabled={translateActionDisabled || paper.file_missing}
                 onClick={() => void handleTranslateCurrentChapter()}
                 style={{
                   flex: 1,
@@ -777,16 +912,16 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   borderRadius: "6px",
                   border: "none",
                   background:
-                    providerNotReady || paper.file_missing
+                    translateActionDisabled || paper.file_missing
                       ? "var(--pb-border-light)"
                       : "var(--pb-accent)",
                   color:
-                    providerNotReady || paper.file_missing
+                    translateActionDisabled || paper.file_missing
                       ? "var(--pb-text-muted)"
                       : "var(--pb-accent-contrast)",
                   fontWeight: 600,
                   fontSize: "0.78rem",
-                  cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                  cursor: translateActionDisabled || paper.file_missing ? "not-allowed" : "pointer",
                 }}
               >
                 翻译当前章节
@@ -794,7 +929,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               <button
                 type="button"
                 data-testid="pb-translate-paper-btn"
-                disabled={providerNotReady || paper.file_missing}
+                disabled={translateActionDisabled || paper.file_missing}
                 onClick={() => void handleClickPaperTranslate()}
                 style={{
                   minHeight: "30px",
@@ -802,16 +937,16 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   borderRadius: "6px",
                   border: "1px solid var(--pb-border-light)",
                   background: "var(--pb-surface)",
-                  color: providerNotReady ? "var(--pb-text-muted)" : "var(--pb-text)",
+                  color: translateActionDisabled ? "var(--pb-text-muted)" : "var(--pb-text)",
                   fontSize: "0.78rem",
-                  cursor: providerNotReady || paper.file_missing ? "not-allowed" : "pointer",
+                  cursor: translateActionDisabled || paper.file_missing ? "not-allowed" : "pointer",
                 }}
               >
                 翻译全文
               </button>
               {!paper.file_missing && (
                 <a
-                  href={getTranslatedPdfUrl(paper.id, pdfVersion, true)}
+                  href={getTranslatedPdfUrl(paper.id, pdfVersion, true, translateEngine)}
                   download
                   data-testid="pb-download-translated-pdf"
                   onClick={onCloseMenu}
@@ -835,32 +970,53 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
             </div>
 
             {/* Translation engine */}
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <label
-                htmlFor="pb-tr-engine-select"
-                style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", whiteSpace: "nowrap" }}
-              >
-                翻译引擎
-              </label>
-              <select
-                id="pb-tr-engine-select"
-                data-testid="pb-tr-engine-select"
-                value={translateEngine}
-                onChange={(e) => onChangeTranslateEngine(e.target.value as TranslateEngine)}
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                <label
+                  htmlFor="pb-tr-engine-select"
+                  style={{ fontSize: "0.76rem", color: "var(--pb-text-muted)", whiteSpace: "nowrap" }}
+                >
+                  翻译引擎
+                </label>
+                <select
+                  id="pb-tr-engine-select"
+                  data-testid="pb-tr-engine-select"
+                  value={translateEngine}
+                  onChange={(e) => onChangeTranslateEngine(e.target.value as TranslateEngine)}
+                  style={{
+                    flex: 1,
+                    minHeight: "28px",
+                    padding: "2px 6px",
+                    borderRadius: "5px",
+                    border: "1px solid var(--pb-border-light)",
+                    background: "var(--pb-surface)",
+                    color: "var(--pb-text)",
+                    fontSize: "0.76rem",
+                  }}
+                >
+                  <option value="default">默认翻译系统</option>
+                  <option value="ai">AI 大模型翻译</option>
+                </select>
+              </div>
+              <div
+                data-testid="pb-tr-engine-hint"
                 style={{
-                  flex: 1,
-                  minHeight: "28px",
-                  padding: "2px 6px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
-                  color: "var(--pb-text)",
-                  fontSize: "0.76rem",
+                  fontSize: "0.72rem",
+                  color:
+                    translateEngine === "ai" && (aiNotReady || llmLocked)
+                      ? "var(--pb-warn)"
+                      : "var(--pb-text-muted)",
+                  lineHeight: 1.4,
                 }}
               >
-                <option value="default">默认翻译系统</option>
-                <option value="ai">AI 大模型翻译</option>
-              </select>
+                {translateEngine === "default"
+                  ? "仅使用非大模型机器翻译，失败时不会隐式回退大模型。"
+                  : aiNotReady
+                    ? "当前服务端未启用大模型，请切换为「默认翻译系统」。"
+                    : llmLocked
+                      ? "AI 翻译受密码保护，启动翻译时将提示输入密码解锁。"
+                      : "将调用已配置的 AI 大模型翻译并校验术语表。"}
+              </div>
             </div>
 
             {/* Reading order & reparse */}
@@ -1360,7 +1516,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   <button
                     type="button"
                     data-testid={`pb-retranslate-para-${editingPara.id}`}
-                    disabled={providerNotReady}
+                    disabled={translateActionDisabled}
                     onClick={() => void handleRetranslateEditingPara()}
                     style={{
                       minHeight: "26px",
@@ -1423,7 +1579,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               >
                 <button
                   type="button"
-                  disabled={providerNotReady || savingEdit}
+                  disabled={translateActionDisabled || savingEdit}
                   onClick={() => void handleRetranslateEditingPara()}
                   style={{
                     minHeight: "30px",
@@ -1433,7 +1589,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                     background: "var(--pb-surface)",
                     color: "var(--pb-text)",
                     fontSize: "0.78rem",
-                    cursor: providerNotReady ? "not-allowed" : "pointer",
+                    cursor: translateActionDisabled ? "not-allowed" : "pointer",
                   }}
                 >
                   重新翻译该段
@@ -1513,7 +1669,7 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 onClick: () => {
                   const p = paperConfirmPreview;
                   setPaperConfirmPreview(null);
-                  if (p.needs_extra_confirm) {
+                  if (translateEngine === "ai" && p.needs_extra_confirm) {
                     setExtraCloudConfirmPreview(p);
                   } else {
                     void dispatchPaperTranslate(p);

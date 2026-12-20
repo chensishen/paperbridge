@@ -16,6 +16,16 @@ from app.models.mock import get_adapter
 
 logger = logging.getLogger("paperbridge.deletion")
 
+_MT_UNDELETABLE_NOTE = "内容曾外发至第三方默认机器翻译，第三方服务未提供删除接口且无法保证从远端删除"
+
+
+def _merge_mt_note(base_error: str | None, include_mt_note: bool) -> str | None:
+    if not include_mt_note:
+        return base_error
+    if base_error:
+        return f"{base_error}；{_MT_UNDELETABLE_NOTE}"
+    return _MT_UNDELETABLE_NOTE
+
 
 def serialize_deletion_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
@@ -42,6 +52,25 @@ class DeletionService:
         self.job_manager = job_manager
         self._poll_counts: dict[str, int] = {}
 
+    def _query_external_providers(
+        self, conn: sqlite3.Connection, paper_id: str
+    ) -> tuple[str | None, bool]:
+        rows = conn.execute(
+            """
+            SELECT provider, MAX(updated_at) AS last_ts
+              FROM jobs
+             WHERE paper_id = ? AND sent_to_cloud = 1 AND provider IS NOT NULL
+             GROUP BY provider
+             ORDER BY last_ts DESC
+            """,
+            (paper_id,),
+        ).fetchall()
+        providers = [str(r["provider"]) for r in rows if r["provider"]]
+        has_default_mt = "default_mt" in providers
+        model_providers = [p for p in providers if p != "default_mt"]
+        primary_model = model_providers[0] if model_providers else None
+        return primary_model, has_default_mt
+
     def get_paper_delete_preview(self, paper_id: str) -> dict[str, Any]:
         with self.db.read_conn() as conn:
             paper = conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -52,12 +81,9 @@ class DeletionService:
             note_count = conn.execute("SELECT COUNT(*) FROM notes WHERE paper_id = ?", (paper_id,)).fetchone()[0]
             ans_count = conn.execute("SELECT COUNT(*) FROM answers WHERE paper_id = ?", (paper_id,)).fetchone()[0]
             tr_count = conn.execute("SELECT COUNT(*) FROM translations WHERE paper_id = ?", (paper_id,)).fetchone()[0]
-            cloud_row = conn.execute(
-                "SELECT provider FROM jobs WHERE paper_id = ? AND sent_to_cloud = 1 ORDER BY updated_at DESC LIMIT 1",
-                (paper_id,),
-            ).fetchone()
-            sent_to_cloud = cloud_row is not None
-            cloud_provider = cloud_row["provider"] if cloud_row else None
+            primary_model, has_default_mt = self._query_external_providers(conn, paper_id)
+            sent_to_cloud = bool(primary_model or has_default_mt)
+            cloud_provider = primary_model or ("default_mt" if has_default_mt else None)
 
         return {
             "paper_id": paper_id,
@@ -69,6 +95,7 @@ class DeletionService:
             "translations_count": tr_count,
             "sent_to_cloud": sent_to_cloud,
             "cloud_provider": cloud_provider,
+            "sent_to_default_mt": has_default_mt,
         }
 
     async def delete_paper(self, paper_id: str) -> dict[str, Any]:
@@ -80,11 +107,10 @@ class DeletionService:
             if not paper:
                 raise AppError("PAPER_NOT_FOUND", "未找到指定的论文。", status_code=404)
             paper_title = paper["title"]
-            cloud_row = conn.execute(
-                "SELECT provider FROM jobs WHERE paper_id = ? AND sent_to_cloud = 1 ORDER BY updated_at DESC LIMIT 1",
-                (paper_id,),
-            ).fetchone()
-            cloud_provider: str | None = cloud_row["provider"] if cloud_row else None
+            primary_model, has_default_mt = self._query_external_providers(conn, paper_id)
+            cloud_provider: str | None = primary_model or (
+                "default_mt" if has_default_mt else None
+            )
 
         # 2. Atomically rename papers/{paper_id} -> papers/.trash-{paper_id} BEFORE transaction (§9.9 step 2)
         paper_dir = self.settings.papers_dir / paper_id
@@ -135,25 +161,34 @@ class DeletionService:
         if trash_dir.exists():
             shutil.rmtree(trash_dir, ignore_errors=True)
 
-        # 3. Handle remote deletion if content was ever sent to cloud (§9.9 step 3)
+        # 3. Handle remote deletion if content was ever sent to cloud or external MT (§9.9 step 3)
         final_remote_status = "not_applicable"
-        if cloud_provider:
+        if has_default_mt and not primary_model:
+            with self.db.write_tx() as conn:
+                conn.execute(
+                    "UPDATE deletion_requests SET remote_status = 'not_applicable', error_message = ?, updated_at = ? WHERE id = ?",
+                    (_MT_UNDELETABLE_NOTE, now(), deletion_id),
+                )
+            final_remote_status = "not_applicable"
+        elif primary_model:
             try:
-                adapter = get_adapter(self.settings, override_provider=cloud_provider)
+                adapter = get_adapter(self.settings, override_provider=primary_model)
             except Exception:
                 adapter = None
 
             if adapter is None or not adapter.supports_remote_deletion:
+                err_msg = _merge_mt_note("提供方未提供删除接口", has_default_mt)
                 with self.db.write_tx() as conn:
                     conn.execute(
                         "UPDATE deletion_requests SET remote_status = 'not_applicable', error_message = ?, updated_at = ? WHERE id = ?",
-                        ("提供方未提供删除接口", now(), deletion_id),
+                        (err_msg, now(), deletion_id),
                     )
                 final_remote_status = "not_applicable"
             else:
                 res = await adapter.request_remote_deletion(paper_title)
                 final_remote_status = res.status
                 err_code = "REMOTE_DELETE_FAILED" if res.status == "failed" else None
+                err_msg = _merge_mt_note(res.error, has_default_mt)
                 with self.db.write_tx() as conn:
                     conn.execute(
                         """
@@ -165,7 +200,7 @@ class DeletionService:
                                updated_at = ?
                          WHERE id = ?
                         """,
-                        (res.status, res.reference, err_code, res.error, now(), deletion_id),
+                        (res.status, res.reference, err_code, err_msg, now(), deletion_id),
                     )
 
         logger.info(
@@ -191,6 +226,8 @@ class DeletionService:
             if adapter.supports_remote_deletion:
                 res = await adapter.check_remote_deletion(row["remote_reference"])
                 err_code = "REMOTE_DELETE_FAILED" if res.status == "failed" else None
+                has_mt_note = _MT_UNDELETABLE_NOTE in str(row["error_message"] or "")
+                err_msg = _merge_mt_note(res.error, has_mt_note)
                 with self.db.write_tx() as conn:
                     conn.execute(
                         """
@@ -201,7 +238,7 @@ class DeletionService:
                                updated_at = ?
                          WHERE id = ?
                         """,
-                        (res.status, err_code, res.error, now(), rec_id),
+                        (res.status, err_code, err_msg, now(), rec_id),
                     )
                     updated = conn.execute(
                         "SELECT * FROM deletion_requests WHERE id = ?", (rec_id,)
@@ -264,6 +301,8 @@ class DeletionService:
         adapter = get_adapter(self.settings, override_provider=provider)
         res = await adapter.request_remote_deletion(row["target_label"])
         err_code = "REMOTE_DELETE_FAILED" if res.status == "failed" else None
+        has_mt_note = _MT_UNDELETABLE_NOTE in str(row["error_message"] or "")
+        err_msg = _merge_mt_note(res.error, has_mt_note)
         with self.db.write_tx() as conn:
             conn.execute(
                 """
@@ -276,7 +315,7 @@ class DeletionService:
                        updated_at = ?
                  WHERE id = ?
                 """,
-                (res.status, res.reference, err_code, res.error, new_attempt, now(), deletion_id),
+                (res.status, res.reference, err_code, err_msg, new_attempt, now(), deletion_id),
             )
             updated = conn.execute(
                 "SELECT * FROM deletion_requests WHERE id = ?", (deletion_id,)

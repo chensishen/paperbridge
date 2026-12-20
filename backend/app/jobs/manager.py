@@ -102,6 +102,24 @@ def serialize_job_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def job_requires_llm_access(kind: str, payload: dict[str, Any]) -> bool:
+    """Return True if the job invokes an LLM (ask, explain, or AI translate)."""
+    if kind in ("ask", "explain"):
+        return True
+    if kind == "translate":
+        return str(payload.get("engine") or "default") == "ai"
+    return False
+
+
+def job_requires_mt_consent(kind: str, payload: dict[str, Any], provider: str) -> bool:
+    """Return True if retrying the job requires explicit external MT consent."""
+    if kind != "translate":
+        return False
+    if provider.strip().lower() == "mock":
+        return False
+    return str(payload.get("engine") or "default") == "default"
+
+
 class JobManager:
     def __init__(self, db: Database, max_concurrency: int = 2) -> None:
         self.db = db
@@ -337,6 +355,18 @@ class JobManager:
                 tasks_to_wait.append(t)
         if tasks_to_wait:
             await asyncio.gather(*tasks_to_wait, return_exceptions=True)
+
+    def get_retry_meta(self, job_id: str) -> tuple[str, dict[str, Any]]:
+        with self.db.read_conn() as conn:
+            row = conn.execute("SELECT kind, payload FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                raise AppError("JOB_NOT_FOUND", "未找到对应的任务。", status_code=404)
+            payload = json.loads(row["payload"]) if row["payload"] else {}
+            return str(row["kind"]), payload
+
+    def requires_llm_access(self, job_id: str) -> bool:
+        kind, payload = self.get_retry_meta(job_id)
+        return job_requires_llm_access(kind, payload)
 
     def retry(self, job_id: str, extra_payload: dict[str, Any] | None = None) -> str:
         with self.db.read_conn() as conn:

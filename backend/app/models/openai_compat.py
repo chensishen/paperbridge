@@ -5,10 +5,13 @@ Full implementation completed in M6; M1 provides configuration & stub-safe skele
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -20,9 +23,46 @@ from app.models.base import (
     ModelAdapter,
     Passage,
     RemoteDeletionResult,
+    is_safe_model_id,
 )
 
 logger = logging.getLogger("paperbridge.models")
+
+_MODELS_MAX_ITEMS = 500
+_MODELS_MAX_RESPONSE_BYTES = 1024 * 1024
+
+
+def _silence_httpx_info_logs() -> None:
+    for name in ("httpx", "httpcore"):
+        ext_logger = logging.getLogger(name)
+        if ext_logger.level == logging.NOTSET or ext_logger.level < logging.WARNING:
+            ext_logger.setLevel(logging.WARNING)
+
+
+def validate_gateway_base_url(base_url: str) -> str:
+    """Validate that a configured model gateway base URL uses http(s) without embedded credentials."""
+    cleaned = base_url.strip().rstrip("/")
+    try:
+        parsed = urlparse(cleaned)
+        valid = (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.hostname)
+            and (parsed.port is None or parsed.port > 0)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.params
+            and "?" not in cleaned
+            and "#" not in cleaned
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise AppError(
+            "PROVIDER_NOT_CONFIGURED",
+            "模型网关地址配置不合法，请检查服务端环境变量配置。",
+            status_code=422,
+        )
+    return cleaned
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -69,6 +109,128 @@ class MultiFormatCloudAdapter:
                 "尚未配置模型连接参数，请检查环境变量中的地址、密钥与模型名称。",
                 status_code=422,
             )
+
+    def gateway_cache_key(self) -> tuple[str, str, str, str]:
+        """Return a credential-safe cache key bound to provider, format, gateway URL, and API key hash."""
+        base_url = validate_gateway_base_url(self._base_url)
+        key_hash = hashlib.sha256(self._api_key.encode("utf-8")).hexdigest()
+        return (self.name, self.api_format, base_url, key_hash)
+
+    async def list_models(self, timeout_sec: float = 5.0) -> list[str]:
+        """Fetch and filter safe printable ASCII model IDs from an OpenAI-compatible /models endpoint."""
+        self._ensure_configured()
+        base_url = validate_gateway_base_url(self._base_url)
+        _silence_httpx_info_logs()
+        url = f"{base_url}/models"
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Accept": "application/json",
+        }
+        try:
+            body = bytearray()
+            async with (
+                asyncio.timeout(timeout_sec),
+                httpx.AsyncClient(timeout=timeout_sec, follow_redirects=False) as client,
+                client.stream("GET", url, headers=headers) as resp,
+            ):
+                if resp.is_success:
+                    async for chunk in resp.aiter_bytes():
+                        if len(body) + len(chunk) > _MODELS_MAX_RESPONSE_BYTES:
+                            raise AppError("MODEL_ERROR", "模型网关返回的列表过大。", status_code=502)
+                        body.extend(chunk)
+
+            if 300 <= resp.status_code < 400:
+                logger.warning(
+                    "event=models_list_redirect_rejected provider=%s format=%s status=%d",
+                    self.name,
+                    self.api_format,
+                    resp.status_code,
+                )
+                raise AppError(
+                    "MODEL_ERROR",
+                    "模型网关返回了重定向响应，已拒绝访问。",
+                    status_code=502,
+                )
+
+            if resp.status_code >= 400:
+                logger.warning(
+                    "event=models_list_http_error provider=%s format=%s status=%d",
+                    self.name,
+                    self.api_format,
+                    resp.status_code,
+                )
+                raise AppError(
+                    "MODEL_ERROR",
+                    f"获取模型列表失败（HTTP {resp.status_code}），请检查模型配置或网关状态。",
+                    status_code=502,
+                )
+
+            try:
+                payload = json.loads(body)
+            except (ValueError, RecursionError) as exc:
+                logger.warning(
+                    "event=models_list_parse_error provider=%s format=%s err_type=%s",
+                    self.name,
+                    self.api_format,
+                    type(exc).__name__,
+                )
+                raise AppError(
+                    "MODEL_ERROR",
+                    "获取模型列表失败，网关返回格式异常。",
+                    status_code=502,
+                ) from exc
+
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                logger.warning(
+                    "event=models_list_invalid_schema provider=%s format=%s",
+                    self.name,
+                    self.api_format,
+                )
+                raise AppError(
+                    "MODEL_ERROR",
+                    "获取模型列表失败，网关返回格式异常。",
+                    status_code=502,
+                )
+
+            models: list[str] = []
+            seen: set[str] = set()
+            for item in payload["data"]:
+                if not isinstance(item, dict):
+                    continue
+                raw_id = item.get("id")
+                if not is_safe_model_id(raw_id):
+                    continue
+                if raw_id not in seen:
+                    seen.add(raw_id)
+                    models.append(raw_id)
+                    if len(models) >= _MODELS_MAX_ITEMS:
+                        break
+            return models
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            logger.warning(
+                "event=models_list_timeout provider=%s format=%s",
+                self.name,
+                self.api_format,
+            )
+            raise AppError(
+                "MODEL_TIMEOUT",
+                "获取模型列表超时，请稍后重试。",
+                status_code=504,
+            ) from exc
+        except AppError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event=models_list_transport_error provider=%s format=%s err_type=%s",
+                self.name,
+                self.api_format,
+                type(exc).__name__,
+            )
+            raise AppError(
+                "MODEL_ERROR",
+                "连接模型网关失败，无法获取模型列表。",
+                status_code=502,
+            ) from exc
 
     async def _send_prompt(self, system_prompt: str, user_prompt: str) -> str:
         self._ensure_configured()
@@ -267,6 +429,7 @@ class MultiFormatCloudAdapter:
         sys_prompt = (
             "You are PaperBridge's verifiable paper reading assistant. "
             "Answer ONLY based on the provided passages; never use external assumptions. "
+            "If the passages only support part of the requested answer, state what is missing. "
             f"Answer language: {lang_desc} (language={language}). "
             f"{level_rule}"
             f"{glossary_rule}"

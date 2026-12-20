@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from tests.gen_fixtures import FIXTURES_DIR
-from tests.test_m0_smoke import make_test_settings
+from tests.helpers import make_test_settings, unlock_headers
 
 
 class LocalLLMStub:
@@ -228,9 +228,11 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
             openai_api_key=secret_key,
             openai_model="stub-model-v1",
             model_timeout_sec=0.35,
+            llm_password="test-cloud-pass",
         )
         app = create_app(settings)
         with TestClient(app) as client:
+            auth = unlock_headers(client, "test-cloud-pass")
             paper_id, chapters, paras = _import_outline(client)
             ch_enc = next(c for c in chapters if "2.1 Encoder" in c["title"])
             p5_body = next(
@@ -250,6 +252,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                     "scope_type": "paper",
                     "answer_language": "zh",
                 },
+                headers=auth,
             )
             assert r_cn.status_code == 202
             j_cn = _wait_job(client, r_cn.json()["job_id"])
@@ -278,6 +281,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                     "level": "academic",
                     "answer_language": "en",
                 },
+                headers=auth,
             )
             assert r_exp.status_code == 202
             j_exp = _wait_job(client, r_exp.json()["job_id"])
@@ -300,6 +304,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                     "chapter_id": ch_enc["id"],
                     "answer_language": "zh",
                 },
+                headers=auth,
             )
             j_inv = _wait_job(client, r_inv.json()["job_id"])
             assert j_inv["status"] == "succeeded"
@@ -317,6 +322,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                     "chapter_id": ch_enc["id"],
                     "answer_language": "zh",
                 },
+                headers=auth,
             )
             j_to = _wait_job(client, r_to.json()["job_id"])
             assert j_to["status"] == "failed"
@@ -332,6 +338,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                     "chapter_id": ch_enc["id"],
                     "answer_language": "zh",
                 },
+                headers=auth,
             )
             j_401 = _wait_job(client, r_401.json()["job_id"])
             assert j_401["status"] == "failed"
@@ -372,6 +379,7 @@ def test_tp1_01_02_09_multiformat_adapters_and_rewrite(tmp_path: Path, caplog: A
                         "chapter_id": ch_enc["id"],
                         "answer_language": "zh",
                     },
+                    headers=auth,
                 )
                 j_fmt = _wait_job(client, r_fmt.json()["job_id"])
                 assert j_fmt["status"] == "succeeded", f"Format {api_fmt} failed: {j_fmt}"
@@ -407,9 +415,11 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             openai_api_key="stub-key",
             openai_model="stub-model-v1",
             confirm_chars=500,
+            llm_password="test-cloud-pass",
         )
         app = create_app(settings)
         with TestClient(app) as client:
+            auth = unlock_headers(client, "test-cloud-pass")
             paper_id, chapters, paras = _import_outline(client)
             client.post(
                 "/api/settings/consent",
@@ -433,7 +443,8 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             stub.requests.clear()
             r_ch = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"chapter_id": ch_enc["id"]},
+                json={"chapter_id": ch_enc["id"], "engine": "ai"},
+                headers=auth,
             )
             assert r_ch.status_code == 202
             j_ch = _wait_job(client, r_ch.json()["job_id"])
@@ -466,7 +477,8 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
 
             r_re = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"paragraph_id": mismatch_item["paragraph_id"], "force": True},
+                json={"paragraph_id": mismatch_item["paragraph_id"], "force": True, "engine": "ai"},
+                headers=auth,
             )
             assert r_re.status_code == 202
             j_re = _wait_job(client, r_re.json()["job_id"])
@@ -493,11 +505,13 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             stub.translate_delay_sec = 0.08
             j1_id = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"chapter_id": ch_intro["id"], "force": True},
+                json={"chapter_id": ch_intro["id"], "force": True, "engine": "ai"},
+                headers=auth,
             ).json()["job_id"]
             j2_id = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"chapter_id": ch_intro["id"], "force": True},
+                json={"chapter_id": ch_intro["id"], "force": True, "engine": "ai"},
+                headers=auth,
             ).json()["job_id"]
             j1_final = _wait_job(client, j1_id)
             j2_final = _wait_job(client, j2_id)
@@ -521,7 +535,8 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             stub.translate_delay_sec = 0.06
             r_paper = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"scope": "paper", "force": False},
+                json={"scope": "paper", "force": False, "engine": "ai"},
+                headers=auth,
             )
             paper_jid = r_paper.json()["job_id"]
             time.sleep(0.18)
@@ -533,7 +548,7 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
 
             # Retry without force skips already translated paragraphs & includes skipped in progress_current/total
             stub.translate_delay_sec = 0.0
-            r_retry = client.post(f"/api/jobs/{paper_jid}/retry", json={"force": False})
+            r_retry = client.post(f"/api/jobs/{paper_jid}/retry", json={"force": False}, headers=auth)
             assert r_retry.status_code == 202
             retry_job = _wait_job(client, r_retry.json()["job_id"])
             assert retry_job["status"] == "succeeded"
@@ -555,7 +570,8 @@ def test_tp1_03_05_06_07_08_translation_glossary_cancel_supersede(tmp_path: Path
             # Retry with force=True retranslates every non-reference paragraph (skipped_count == 0)
             r_force = client.post(
                 f"/api/papers/{paper_id}/translate",
-                json={"scope": "paper", "force": True},
+                json={"scope": "paper", "force": True, "engine": "ai"},
+                headers=auth,
             )
             force_job = _wait_job(client, r_force.json()["job_id"])
             assert force_job["status"] == "succeeded"

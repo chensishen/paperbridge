@@ -53,6 +53,13 @@ def make_test_app(tmp_path: Path, **overrides: Any) -> FastAPI:
     return create_app(make_test_settings(tmp_path, **overrides))
 
 
+def unlock_headers(client: TestClient, password: str) -> dict[str, str]:
+    resp = client.post("/api/settings/unlock", json={"password": password})
+    assert resp.status_code == 200, f"Unlock failed: {resp.status_code} {resp.text}"
+    token = resp.json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
 def wait_for_job(client: TestClient, job_id: str, timeout_sec: float = 35.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_sec
     last: dict[str, Any] = {}

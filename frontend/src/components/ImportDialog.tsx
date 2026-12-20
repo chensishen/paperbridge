@@ -7,6 +7,7 @@ import {
   ReadingOrder,
   uploadPaperPdf,
 } from "../api/client";
+import "./ImportDialog.css";
 
 const DEFAULT_ORDER_KEY = "pb:reading-order:default";
 
@@ -31,6 +32,87 @@ const READING_ORDER_OPTIONS: Array<{
     desc: "按左栏优先、自左向右逐栏依次提取段落",
   },
 ];
+
+function ReadingOrderDiagram({ order }: { order: ReadingOrder }): React.ReactElement {
+  return (
+    <svg
+      viewBox="0 0 72 44"
+      fill="none"
+      aria-hidden="true"
+      className="pb-import-order-diagram"
+    >
+      <rect
+        x="2"
+        y="2"
+        width="68"
+        height="40"
+        rx="4.5"
+        stroke="currentColor"
+        strokeOpacity="0.35"
+        strokeWidth="1.5"
+      />
+      {order === "auto" && (
+        <>
+          <rect x="8" y="6.5" width="56" height="4" rx="1.5" fill="currentColor" fillOpacity="0.9" />
+          <rect x="8" y="14" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.72" />
+          <rect x="8" y="20" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.72" />
+          <rect x="8" y="26" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.72" />
+          <rect x="8" y="32" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.72" />
+          <path
+            d="M32 33.5C36 33.5 36 15.7 40 15.7"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeDasharray="2.2 2.2"
+          />
+          <rect x="41" y="14" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.52" />
+          <rect x="41" y="20" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.52" />
+          <rect x="41" y="26" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.52" />
+          <rect x="41" y="32" width="23" height="3.4" rx="1.5" fill="currentColor" fillOpacity="0.52" />
+        </>
+      )}
+      {order === "top_to_bottom" && (
+        <>
+          <rect x="8" y="8" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.88" />
+          <path d="M29.5 10.2H33.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <rect x="35" y="8" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.72" />
+          <rect x="8" y="19.5" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.68" />
+          <path d="M29.5 21.7H33.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <rect x="35" y="19.5" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.56" />
+          <rect x="8" y="31" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.5" />
+          <path d="M29.5 33.2H33.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <rect x="35" y="31" width="20" height="4.4" rx="1.5" fill="currentColor" fillOpacity="0.4" />
+          <path
+            d="M61.5 9V34M59 31.5L61.5 34.5L64 31.5"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      )}
+      {order === "left_to_right" && (
+        <>
+          <rect x="8" y="8" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.88" />
+          <rect x="8" y="15.5" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.88" />
+          <rect x="8" y="23" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.88" />
+          <rect x="8" y="30.5" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.88" />
+          <path
+            d="M32 22H40M37.5 19.3L40.3 22L37.5 24.7"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="43" y="8" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.5" />
+          <rect x="43" y="15.5" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.5" />
+          <rect x="43" y="23" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.5" />
+          <rect x="43" y="30.5" width="21" height="4.2" rx="1.5" fill="currentColor" fillOpacity="0.5" />
+        </>
+      )}
+    </svg>
+  );
+}
 
 function readDefaultReadingOrder(): ReadingOrder {
   try {
@@ -130,6 +212,7 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
 
   const content = (
     <div
+      data-testid={inline ? "pb-import-inline-card" : "pb-import-modal-card"}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -141,68 +224,39 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
         const f = e.dataTransfer.files?.[0];
         if (f) void handleFile(f);
       }}
-      style={{
-        border: `2px dashed ${dragging ? "var(--pb-accent)" : "var(--pb-border-light)"}`,
-        borderRadius: "14px",
-        padding: inline ? "40px 28px 32px" : "32px 24px",
-        background: dragging ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-        boxShadow: "var(--pb-shadow-md)",
-        textAlign: "center",
-      }}
+      className={`pb-import-dropzone${inline ? " pb-import-dropzone--inline" : ""}${dragging ? " is-dragging" : ""}`}
     >
-      <div
-        aria-hidden="true"
-        style={{
-          width: "48px",
-          height: "48px",
-          margin: "0 auto 14px",
-          borderRadius: "12px",
-          background: "var(--pb-ai-bg)",
-          color: "var(--pb-accent)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontSize: "1.45rem",
-          fontWeight: 700,
-        }}
-      >
-        📄
+      <div aria-hidden="true" className="pb-import-icon-badge">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.85"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="pb-import-icon-svg"
+        >
+          <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />
+          <path d="M14 3v5h5" />
+          <path d="M12 17v-6" />
+          <path d="m9.5 13.5 2.5-2.5 2.5 2.5" />
+        </svg>
       </div>
-      <h2 style={{ fontSize: "1.32rem", margin: "0 0 8px", letterSpacing: "-0.01em" }}>
-        导入英文论文 PDF
-      </h2>
-      <p style={{ color: "var(--pb-text-muted)", margin: "0 auto 16px", maxWidth: "440px", lineHeight: 1.6, fontSize: "0.9rem" }}>
+      <h2 className="pb-import-title">导入英文论文 PDF</h2>
+      <p className="pb-import-desc">
         拖拽文本型 PDF 到此处，或点击按钮选择本地文件。所有解析与索引均在本地完成（≤ 20 MB，≤ 200 页）。
       </p>
 
       {!activeJob && (
-        <div
-          style={{
-            margin: "0 auto 16px",
-            maxWidth: "420px",
-            padding: "10px 12px",
-            borderRadius: "8px",
-            background: "var(--pb-surface-subtle)",
-            border: "1px solid var(--pb-border-subtle)",
-            textAlign: "left",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--pb-text)" }}>
-              文本解析顺序
-            </span>
+        <div className="pb-import-order-box">
+          <div className="pb-import-order-header">
+            <span className="pb-import-order-label">文本解析顺序</span>
             <div
               role="group"
               aria-label="选择 PDF 文本解析顺序"
-              style={{
-                display: "inline-flex",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border)",
-                overflow: "hidden",
-                background: "var(--pb-surface)",
-              }}
+              className="pb-import-order-group"
             >
-              {READING_ORDER_OPTIONS.map((opt, idx) => {
+              {READING_ORDER_OPTIONS.map((opt) => {
                 const active = readingOrder === opt.id;
                 return (
                   <button
@@ -211,26 +265,16 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
                     data-testid={`pb-import-order-${opt.id}`}
                     aria-pressed={active}
                     onClick={() => handleSelectOrder(opt.id)}
-                    style={{
-                      minHeight: "28px",
-                      padding: "3px 10px",
-                      border: "none",
-                      borderLeft: idx === 0 ? "none" : "1px solid var(--pb-border-light)",
-                      background: active ? "var(--pb-accent)" : "transparent",
-                      color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
-                      fontWeight: active ? 600 : 500,
-                      fontSize: "0.78rem",
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                    }}
+                    className={`pb-import-order-btn${active ? " is-active" : ""}`}
                   >
-                    {opt.label}
+                    {inline && <ReadingOrderDiagram order={opt.id} />}
+                    <span className="pb-import-order-btn-label">{opt.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
-          <div style={{ marginTop: "6px", fontSize: "0.74rem", color: "var(--pb-text-muted)", lineHeight: 1.45 }}>
+          <div className="pb-import-order-desc">
             {READING_ORDER_OPTIONS.find((o) => o.id === readingOrder)?.desc}
           </div>
         </div>
@@ -291,18 +335,8 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
         <div>
           <button
             type="button"
+            className="pb-import-primary-btn"
             onClick={() => fileInputRef.current?.click()}
-            style={{
-              minHeight: "38px",
-              minWidth: "132px",
-              padding: "8px 18px",
-              borderRadius: "6px",
-              border: "none",
-              background: "var(--pb-accent)",
-              color: "var(--pb-accent-contrast)",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
           >
             选择 PDF 文件
           </button>
@@ -364,54 +398,22 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
 
   if (inline) {
     return (
-      <section aria-label="导入论文区域" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      <section aria-label="导入论文区域" className="pb-import-inline">
         {content}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-            gap: "12px",
-          }}
-        >
+        <div data-testid="pb-home-features" className="pb-home-features">
           {[
             { step: "1", title: "本地解析目录与索引", desc: "自动提取章节大纲与段落边界，支持毫秒级全文搜索。" },
             { step: "2", title: "划词解释 · 双语对照", desc: "选中英文即可入门/学术解读、翻译或按章节中英对照阅读。" },
             { step: "3", title: "可核验依据与笔记", desc: "AI 回答限定范围并逐字校验原文，一键回跳页码并导出 Markdown。" },
           ].map((item) => (
-            <div
-              key={item.step}
-              style={{
-                padding: "14px 16px",
-                borderRadius: "10px",
-                background: "var(--pb-surface)",
-                border: "1px solid var(--pb-border-subtle)",
-                boxShadow: "var(--pb-shadow-sm)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: "22px",
-                    height: "22px",
-                    borderRadius: "999px",
-                    background: "var(--pb-ai-bg)",
-                    color: "var(--pb-accent)",
-                    fontWeight: 700,
-                    fontSize: "0.78rem",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
+            <div key={item.step} className="pb-home-feature-card">
+              <div className="pb-home-feature-head">
+                <span aria-hidden="true" className="pb-home-feature-step">
                   {item.step}
                 </span>
-                <strong style={{ fontSize: "0.88rem", color: "var(--pb-text)" }}>{item.title}</strong>
+                <strong className="pb-home-feature-title">{item.title}</strong>
               </div>
-              <p style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.55, color: "var(--pb-text-muted)" }}>
-                {item.desc}
-              </p>
+              <p className="pb-home-feature-desc">{item.desc}</p>
             </div>
           ))}
         </div>

@@ -5,7 +5,9 @@ import { APIRequestContext, expect, Page, test } from "@playwright/test";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.resolve(__dirname, "../../backend/tests/fixtures");
-const dataDir = path.resolve(__dirname, "../../data/e2e-default");
+const dataDir = process.env.PB_DATA_DIR
+  ? path.resolve(process.env.PB_DATA_DIR)
+  : path.resolve(__dirname, "../../data/e2e-default");
 
 async function importViaApi(request: APIRequestContext, fileName: string): Promise<string> {
   const buf = fs.readFileSync(path.join(fixturesDir, fileName));

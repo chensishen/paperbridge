@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AnchorObject, JobObject } from "../api/client";
+import { TranslateEngine } from "../utils/defaultTranslator";
 import { AnswerLanguage, ExplainLevel, ScopeType } from "./ScopeSelector";
 
 export interface TrackedJob {
@@ -10,6 +11,7 @@ export interface TrackedJob {
   anchor?: AnchorObject | null;
   level?: ExplainLevel;
   language: AnswerLanguage;
+  translateEngine?: TranslateEngine;
   stageStartedAtMs: number;
 }
 

@@ -14,5 +14,16 @@ frontend/playwright-report/
 frontend/blob-report/
 data/
 .env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.vercel/
+.netlify/
 backend/tests/fixtures/*.pdf
 backend/tests/fixtures/manifest.json

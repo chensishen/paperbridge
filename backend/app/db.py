@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import sqlite3
 import threading
 import uuid
@@ -11,6 +12,17 @@ from typing import Iterator
 
 SCHEMA_VERSION = 1
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def load_schema_sql() -> str:
+    """Load schema.sql from installed package data or local source tree."""
+    try:
+        res = importlib.resources.files("app").joinpath("schema.sql")
+        if res.is_file():
+            return res.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    return SCHEMA_PATH.read_text(encoding="utf-8")
 
 
 def new_id() -> str:
@@ -51,7 +63,7 @@ class Database:
         with self.write_tx() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
-                schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
+                schema_sql = load_schema_sql()
                 conn.executescript(schema_sql)
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

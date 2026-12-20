@@ -122,6 +122,7 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
         openai_api_key: "e2e-local-stub-key",
         openai_model: "stub-model-v1",
         confirm_chars: 500,
+        llm_password: "e2e-m6-password",
       },
     });
     await request.post("/api/settings/consent", {
@@ -171,10 +172,22 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     await expect(page.getByTestId("pb-glossary-panel")).toContainText("自注意力");
     await page.getByTestId("pb-toggle-glossary-btn").click();
 
-    // Select 2 Method chapter & translate with 1 intentional terminology mismatch!
+    // Select AI translation engine and 2 Method chapter & translate with 1 intentional terminology mismatch!
+    await page.getByTestId("pb-tr-engine-select").selectOption("ai");
     await page.getByTestId("pb-tr-chapter-select").selectOption(methodChapter.id);
     stub.setFailTermOnce(true);
     await page.getByTestId("pb-translate-chapter-btn").click();
+
+    // Unlock AI model via real UI dialog
+    const unlockDlg = page.getByTestId("pb-unlock-dialog");
+    await expect(unlockDlg).toBeVisible();
+    await page.getByTestId("pb-unlock-password-input").fill("wrong-m6-password");
+    await page.getByTestId("pb-unlock-submit-btn").click();
+    await expect(page.getByTestId("pb-unlock-error")).toBeVisible();
+    await page.getByTestId("pb-unlock-password-input").fill("e2e-m6-password");
+    await page.getByTestId("pb-unlock-submit-btn").click();
+    await expect(unlockDlg).toHaveCount(0);
+
     await expect(page.getByTestId("pb-batch-translate-job")).toHaveAttribute(
       "data-job-status",
       "succeeded",
@@ -183,7 +196,9 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
 
     // Verify translated items, formula flag, and term mismatch via API + jump to p.5
     const items = (await (
-      await request.get(`/api/papers/${paperId}/translations?chapter_id=${methodChapter.id}`)
+      await request.get(
+        `/api/papers/${paperId}/translations?chapter_id=${methodChapter.id}&engine=ai`
+      )
     ).json()).items as Array<{
       paragraph_id: string;
       page: number;
@@ -238,7 +253,7 @@ test("T-P1-03, T-P1-04, T-P1-07, T-P1-08, T-P1-10 (S3): chapter & full-paper tra
     await expect(page.getByTestId("pb-edit-translation-dialog")).toHaveCount(0);
 
     // Verify generated translated PDF endpoint returns a valid PDF after edit
-    const pdfResp = await request.get(`/api/papers/${paperId}/translated-pdf`);
+    const pdfResp = await request.get(`/api/papers/${paperId}/translated-pdf?engine=ai`);
     expect(pdfResp.status()).toBe(200);
     expect(pdfResp.headers()["content-type"]).toContain("application/pdf");
     const pdfBytes = await pdfResp.body();

@@ -2,9 +2,57 @@
 
 from __future__ import annotations
 
+import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
+
+logger = logging.getLogger("paperbridge.config")
+
+DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+    "http://127.0.0.1:8766",
+    "http://localhost:8766",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
+
+
+def parse_allowed_origins(raw: str) -> tuple[str, ...]:
+    """Parse comma-separated exact origins (scheme://host[:port]), rejecting wildcards and paths."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return DEFAULT_ALLOWED_ORIGINS
+
+    origins: list[str] = []
+    seen: set[str] = set()
+    for part in cleaned.split(","):
+        candidate = part.strip().rstrip("/")
+        if not candidate:
+            continue
+        if "*" in candidate:
+            logger.warning("Ignoring wildcard CORS origin entry in PB_ALLOWED_ORIGINS")
+            continue
+        parsed = urlparse(candidate)
+        if (
+            parsed.scheme.lower() not in ("http", "https")
+            or not parsed.netloc
+            or parsed.path
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            logger.warning("Ignoring malformed CORS origin entry in PB_ALLOWED_ORIGINS")
+            continue
+        exact = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+        if exact not in seen:
+            seen.add(exact)
+            origins.append(exact)
+    return tuple(origins)
 
 
 @dataclass(frozen=True)
@@ -13,13 +61,13 @@ class Settings:
     provider: str
     api_format: str
     openai_base_url: str
-    openai_api_key: str
+    openai_api_key: str = field(repr=False)
     openai_model: str
     anthropic_base_url: str
-    anthropic_api_key: str
+    anthropic_api_key: str = field(repr=False)
     anthropic_model: str
     gemini_base_url: str
-    gemini_api_key: str
+    gemini_api_key: str = field(repr=False)
     gemini_model: str
     max_pdf_mb: int
     max_pages: int
@@ -27,6 +75,15 @@ class Settings:
     test_hooks: bool
     serve_static: bool
     model_timeout_sec: float = 55.0
+    allowed_origins: tuple[str, ...] = DEFAULT_ALLOWED_ORIGINS
+    llm_password: str = field(default="", repr=False)
+    password_management: bool = False
+    llm_token_ttl_sec: int = 1800
+    admin_username: str = "admin"
+    admin_password: str = field(default="", repr=False)
+    admin_token_ttl_sec: int = 1800
+    trust_proxy: bool = False
+    static_dir: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -35,6 +92,10 @@ class Settings:
     @property
     def papers_dir(self) -> Path:
         return self.data_dir / "papers"
+
+    @property
+    def llm_password_file(self) -> Path:
+        return self.data_dir / "llm_password.json"
 
     @property
     def max_pdf_bytes(self) -> int:
@@ -73,6 +134,16 @@ def load_settings() -> Settings:
     test_hooks = os.environ.get("PB_TEST_HOOKS", "").strip() == "1"
     serve_static = os.environ.get("PB_SERVE_STATIC", "").strip() == "1"
     model_timeout_sec = float(os.environ.get("PB_MODEL_TIMEOUT_SEC", "55") or "55")
+    allowed_origins = parse_allowed_origins(os.environ.get("PB_ALLOWED_ORIGINS", ""))
+    llm_password = os.environ.get("PB_LLM_PASSWORD", "").strip()
+    password_management = os.environ.get("PB_PASSWORD_MANAGEMENT", "").strip() == "1"
+    raw_ttl = os.environ.get("PB_LLM_TOKEN_TTL_SEC", "1800").strip() or "1800"
+    llm_token_ttl_sec = max(1, int(raw_ttl))
+    admin_username = os.environ.get("PB_ADMIN_USERNAME", "admin").strip() or "admin"
+    admin_password = os.environ.get("PB_ADMIN_PASSWORD", "").strip()
+    raw_admin_ttl = os.environ.get("PB_ADMIN_TOKEN_TTL_SEC", "1800").strip() or "1800"
+    admin_token_ttl_sec = max(1, int(raw_admin_ttl))
+    trust_proxy = os.environ.get("PB_TRUST_PROXY", "").strip() == "1"
 
     return Settings(
         data_dir=data_dir,
@@ -93,4 +164,12 @@ def load_settings() -> Settings:
         test_hooks=test_hooks,
         serve_static=serve_static,
         model_timeout_sec=model_timeout_sec,
+        allowed_origins=allowed_origins,
+        llm_password=llm_password,
+        password_management=password_management,
+        llm_token_ttl_sec=llm_token_ttl_sec,
+        admin_username=admin_username,
+        admin_password=admin_password,
+        admin_token_ttl_sec=admin_token_ttl_sec,
+        trust_proxy=trust_proxy,
     )

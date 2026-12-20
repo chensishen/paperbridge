@@ -9,8 +9,8 @@
 ```bash
 make fixtures   # 生成 10 份 100% 字节级确定性合成 PDF 测试夹具（BridgeNet）
 make lint       # backend ruff check + frontend tsc --noEmit
-make test       # backend pytest (19 项) + frontend Vitest (1 项) + usability/test_analyze.py (4 项)
-make e2e        # 构建含测试钩子的前端并运行全部 14 项 Playwright E2E 与 4 张截图基线比对
+make test       # backend pytest (62 项) + frontend Vitest (55 项) + usability/test_analyze.py (4 项)
+make e2e        # 构建含测试钩子的前端并运行全部 17 项 Playwright E2E 与 4 张截图基线比对
 make build      # 生产构建（不含 VITE_TEST_HOOKS）
 ```
 
@@ -18,11 +18,11 @@ make build      # 生产构建（不含 VITE_TEST_HOOKS）
 | --- | --- | --- | --- |
 | 夹具确定性 | `make fixtures`（连续运行比对 SHA-256） | 10 份 PDF + `manifest.json` | **全部通过（100% 字节一致）** |
 | 静态检查 | `make lint` | Ruff + TypeScript `--noEmit` | **0 错误 0 警告** |
-| 后端单元测试 | `cd backend && .venv/bin/pytest -q` | 19 passed | **全部通过** |
-| 前端单元测试 | `cd frontend && npm run test -- --run` | 1 passed | **全部通过** |
+| 后端单元测试 | `cd backend && .venv/bin/pytest -q` | 62 passed | **全部通过** |
+| 前端单元测试 | `cd frontend && npm run test -- --run` | 55 passed | **全部通过** |
 | 可用性统计脚本单测 | `backend/.venv/bin/python -m pytest usability/test_analyze.py -q` | 4 passed | **全部通过** |
-| Playwright 端到端与基线 | `make e2e` | 14 passed（含 S1/S2/S3/S4 截图基线） | **全部通过** |
-| 示例论文真实网关实测 | `示例论文/1706.03762v7.pdf` × 3 种 API 协议 | 6 项真实任务 + 去重/搜索/导出 | **全部通过**（详见 [示例论文测试报告.md](file:///Users/admin/Documents/Antigra/人机交互作业/示例论文测试报告.md)） |
+| Playwright 端到端与基线 | `make e2e` | 17 passed（含 S1/S2/S3/S4 截图基线） | **全部通过** |
+| 示例论文真实网关实测 | `示例论文/1706.03762v7.pdf` × 3 种 API 协议 | 6 项真实任务 + 去重/搜索/导出 | **全部通过**（详见 [示例论文测试报告.md](示例论文测试报告.md)） |
 
 ---
 
@@ -141,18 +141,18 @@ make build      # 生产构建（不含 VITE_TEST_HOOKS）
 
 全部 4 张固定条件（1440×900、DPR 1、浅色主题、`PB_FIXED_NOW=2026-11-24T10:00:00Z`、`prefers-reduced-motion: reduce`、`maxDiffPixelRatio: 0.01`）基线图已生成并通过 `make e2e` 回归比对：
 
-- [s1-reading-workspace.png](file:///Users/admin/Documents/Antigra/人机交互作业/frontend/e2e/__screenshots__/s1-reading-workspace.png)（T-70 S1 阅读工作区）
-- [s2-scoped-qa.png](file:///Users/admin/Documents/Antigra/人机交互作业/frontend/e2e/__screenshots__/s2-scoped-qa.png)（T-71 S2 范围问答）
-- [s3-bilingual-compare.png](file:///Users/admin/Documents/Antigra/人机交互作业/frontend/e2e/__screenshots__/s3-bilingual-compare.png)（T-P1-10 S3 双语对照）
-- [s4-notes-preview.png](file:///Users/admin/Documents/Antigra/人机交互作业/frontend/e2e/__screenshots__/s4-notes-preview.png)（T-72 S4 笔记预览）
+- [s1-reading-workspace.png](frontend/e2e/__screenshots__/s1-reading-workspace.png)（T-70 S1 阅读工作区）
+- [s2-scoped-qa.png](frontend/e2e/__screenshots__/s2-scoped-qa.png)（T-71 S2 范围问答）
+- [s3-bilingual-compare.png](frontend/e2e/__screenshots__/s3-bilingual-compare.png)（T-P1-10 S3 双语对照）
+- [s4-notes-preview.png](frontend/e2e/__screenshots__/s4-notes-preview.png)（T-72 S4 笔记预览）
 
 ---
 
 ## 5. 无障碍与待人工执行项（§12.4）
 
-- **WCAG 2.2 AA 自动与清单检查**：全部完成并逐条记录于 [A11Y_CHECKLIST.md](file:///Users/admin/Documents/Antigra/人机交互作业/A11Y_CHECKLIST.md)（含 PDF canvas / 文本层已知限制说明）；其中 **屏幕阅读器实测（NVDA / VoiceOver）** 标注为 **待人工执行**。
+- **WCAG 2.2 AA 自动与清单检查**：全部完成并逐条记录于 [A11Y_CHECKLIST.md](A11Y_CHECKLIST.md)（含 PDF canvas / 文本层已知限制说明）；其中 **屏幕阅读器实测（NVDA / VoiceOver）** 标注为 **待人工执行**。
 - **可用性测试（§12.4.2）**：**待人工执行**（严守规则 9，未编造任何参与者数据、计时或完成率）。
-  - 执行材料包与统计脚本已交付完毕，详见 [usability/README.md](file:///Users/admin/Documents/Antigra/人机交互作业/usability/README.md)：
+  - 执行材料包与统计脚本已交付完毕，详见 [usability/README.md](usability/README.md)：
     1. 执行 `make build && make run` 启动本地服务（默认 Mock 提供方，使用 `backend/tests/fixtures/paper_outline.pdf`）；
-    2. 招募 6–8 名目标用户，使用 [usability/consent_form.md](file:///Users/admin/Documents/Antigra/人机交互作业/usability/consent_form.md)、[usability/moderator_script.md](file:///Users/admin/Documents/Antigra/人机交互作业/usability/moderator_script.md) 与 [usability/tasks.md](file:///Users/admin/Documents/Antigra/人机交互作业/usability/tasks.md) 逐人记录至 [usability/observation_sheet.csv](file:///Users/admin/Documents/Antigra/人机交互作业/usability/observation_sheet.csv)；
-    3. 运行 `python usability/analyze.py usability/observation_sheet.csv --report` 生成通过率、中位用时与最终报告（模板见 [usability/report_template.md](file:///Users/admin/Documents/Antigra/人机交互作业/usability/report_template.md)）。
+    2. 招募 6–8 名目标用户，使用 [usability/consent_form.md](usability/consent_form.md)、[usability/moderator_script.md](usability/moderator_script.md) 与 [usability/tasks.md](usability/tasks.md) 逐人记录至 [usability/observation_sheet.csv](usability/observation_sheet.csv)；
+    3. 运行 `python usability/analyze.py usability/observation_sheet.csv --report` 生成通过率、中位用时与最终报告（模板见 [usability/report_template.md](usability/report_template.md)）。

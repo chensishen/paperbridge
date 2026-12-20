@@ -5,15 +5,15 @@ from __future__ import annotations
 import logging
 import mimetypes
 import shutil
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.admin import router as admin_router
 from app.api.deletions import router as deletions_router
 from app.api.glossary import router as glossary_router
 from app.api.jobs import router as jobs_router
@@ -31,17 +31,18 @@ from app.deletion.service import DeletionService
 from app.errors import register_error_handlers
 from app.jobs.manager import JobContext, JobManager
 from app.qa.pipeline import run_qa_job, run_selection_translate_job
+from app.security import LlmAccessManager
 
 mimetypes.add_type("text/javascript", ".mjs")
 logger = logging.getLogger("paperbridge")
 
-ALLOWED_ORIGINS = [
-    "http://127.0.0.1:8765",
-    "http://localhost:8765",
-    "http://127.0.0.1:8766",
-    "http://localhost:8766",
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
+CORS_EXPOSE_HEADERS = [
+    "Accept-Ranges",
+    "Content-Range",
+    "Content-Length",
+    "Content-Disposition",
+    "X-PB-Export-Filename",
+    "Retry-After",
 ]
 
 
@@ -107,19 +108,48 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="PaperBridge", version="1.3.0", lifespan=lifespan)
     app.state.settings = settings
+    app.state.initial_llm_password = settings.llm_password
+    app.state.initial_password_management = settings.password_management
+    app.state.initial_admin_username = settings.admin_username
+    app.state.initial_admin_password = settings.admin_password
+    app.state.initial_admin_token_ttl_sec = settings.admin_token_ttl_sec
     app.state.db = db
     app.state.job_manager = job_manager
     app.state.deletion_service = deletion_service
+    app.state.llm_access = LlmAccessManager(
+        token_ttl_sec=settings.llm_token_ttl_sec,
+        admin_token_ttl_sec=settings.admin_token_ttl_sec,
+        trust_proxy=settings.trust_proxy,
+    )
+
+    @app.middleware("http")
+    async def add_sensitive_cache_headers(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        response = await call_next(request)
+        path = request.url.path
+        if (
+            path == "/api/admin"
+            or path.startswith("/api/admin/")
+            or path in ("/api/settings/unlock", "/api/settings/lock", "/api/settings/password")
+        ):
+            response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("Pragma", "no-cache")
+        return response
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=ALLOWED_ORIGINS,
+        allow_origins=list(settings.allowed_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=CORS_EXPOSE_HEADERS,
     )
 
-    register_error_handlers(app)
+    frontend_dist = settings.static_dir or (Path(__file__).resolve().parents[2] / "frontend" / "dist")
+    spa_dist = frontend_dist if (settings.serve_static and frontend_dist.is_dir()) else None
+    register_error_handlers(app, spa_dist=spa_dist)
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
@@ -137,6 +167,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(qa_router)
     app.include_router(glossary_router)
     app.include_router(settings_router)
+    app.include_router(admin_router)
     app.include_router(deletions_router)
 
     if settings.test_hooks:
@@ -144,25 +175,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
         app.include_router(test_hooks_router)
 
-    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    if settings.serve_static and frontend_dist.is_dir():
-        assets_dir = frontend_dist / "assets"
+    if spa_dist is not None:
+        assets_dir = spa_dist / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
-        pdfjs_dir = frontend_dist / "pdfjs"
+        pdfjs_dir = spa_dist / "pdfjs"
         if pdfjs_dir.is_dir():
             app.mount("/pdfjs", StaticFiles(directory=str(pdfjs_dir)), name="pdfjs")
-
-        @app.get("/{full_path:path}")
-        async def serve_spa(full_path: str) -> FileResponse:
-            candidate = (frontend_dist / full_path).resolve()
-            if (
-                full_path
-                and candidate.is_file()
-                and frontend_dist.resolve() in candidate.parents
-            ):
-                return FileResponse(str(candidate))
-            return FileResponse(str(frontend_dist / "index.html"))
 
     return app
 
