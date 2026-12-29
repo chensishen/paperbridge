@@ -465,9 +465,10 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
 
 .pb-qa-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 9px 12px;
   background: var(--pb-surface-subtle);
   border-bottom: 1px solid var(--pb-border-subtle);
@@ -478,7 +479,7 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 150px;
 }
 
 .pb-qa-q-badge {
@@ -501,15 +502,18 @@ button:not(:disabled):not([aria-disabled="true"]):hover {
   line-height: 1.35;
   color: var(--pb-text);
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .pb-qa-top-meta {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .pb-qa-mid {

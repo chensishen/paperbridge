@@ -225,6 +225,7 @@ export function AnswerPanel({
                 )}
                 <span
                   data-testid={`pb-answer-scope-${ans.id}`}
+                  title={ans.scope_label}
                   style={{
                     fontSize: "0.71rem",
                     padding: "2px 9px",
@@ -234,6 +235,10 @@ export function AnswerPanel({
                     boxShadow: "var(--pb-shadow-sm)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
+                    maxWidth: "100%",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    display: "inline-block",
                   }}
                 >
                   {ans.scope_label}
