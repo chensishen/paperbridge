@@ -25,12 +25,12 @@
   border-width: 2px;
   border-style: dashed;
   border-color: var(--pb-border-light);
-  border-radius: 14px;
+  border-radius: 24px;
   padding: 32px 24px;
   background: var(--pb-surface);
   box-shadow: var(--pb-shadow-md);
   text-align: center;
-  transition: border-color 140ms ease;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
 .pb-import-dropzone.is-dragging {
@@ -104,10 +104,10 @@
 .pb-import-order-box {
   margin: 0 auto 16px;
   max-width: 420px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
   background: var(--pb-surface-subtle);
-  border: 1px solid var(--pb-border-subtle);
+  border: none;
   text-align: left;
 }
 
@@ -146,10 +146,13 @@
 .pb-import-order-group {
   display: inline-flex;
   max-width: 100%;
-  border-radius: 6px;
-  border: 1px solid var(--pb-border);
+  border-radius: 999px;
+  border: none;
+  padding: 2px;
+  gap: 2px;
   overflow: hidden;
   background: var(--pb-surface);
+  box-shadow: var(--pb-shadow-sm);
 }
 
 .pb-import-dropzone--inline .pb-import-order-group {
@@ -165,9 +168,9 @@
 
 .pb-import-order-btn {
   min-height: 28px;
-  padding: 3px 10px;
+  padding: 3px 11px;
   border: none;
-  border-left: 1px solid var(--pb-border-light);
+  border-radius: 999px;
   background: transparent;
   color: var(--pb-text);
   font-weight: 500;
@@ -181,8 +184,8 @@
 }
 
 .pb-import-order-btn.is-active {
-  background: var(--pb-accent);
-  color: var(--pb-accent-contrast);
+  background: var(--pb-accent-tonal);
+  color: var(--pb-accent-tonal-text);
   font-weight: 600;
 }
 
@@ -190,8 +193,8 @@
   min-width: 0;
   min-height: clamp(34px, 4vh, 56px);
   padding: clamp(6px, calc(2vh - 5px), 34px) clamp(6px, 1.3vw, 22px);
-  border: 1px solid var(--pb-border-light);
-  border-radius: clamp(8px, 0.9vw, 12px);
+  border: none;
+  border-radius: clamp(12px, 1.2vw, 18px);
   background: var(--pb-surface);
   display: flex;
   flex-direction: column;
@@ -204,13 +207,12 @@
 }
 
 .pb-import-dropzone--inline .pb-import-order-btn:first-child {
-  border-left: 1px solid var(--pb-border-light);
+  border-left: none;
 }
 
 .pb-import-dropzone--inline .pb-import-order-btn.is-active {
-  border-color: var(--pb-accent);
-  background: var(--pb-accent);
-  color: var(--pb-accent-contrast);
+  background: var(--pb-accent-tonal);
+  color: var(--pb-accent-tonal-text);
 }
 
 .pb-import-order-diagram {
@@ -242,8 +244,8 @@
 .pb-import-primary-btn {
   min-height: 38px;
   min-width: 132px;
-  padding: 8px 18px;
-  border-radius: 6px;
+  padding: 8px 22px;
+  border-radius: 999px;
   border: none;
   background: var(--pb-accent);
   color: var(--pb-accent-contrast);
@@ -256,7 +258,7 @@
   min-width: clamp(160px, 18vw, 320px);
   padding: clamp(9px, 1.4vh, 22px) clamp(24px, 2.8vw, 52px);
   font-size: clamp(0.9rem, min(1.32vw, 1.95vh), 1.28rem);
-  border-radius: clamp(8px, 0.9vw, 12px);
+  border-radius: 999px;
 }
 
 .pb-home-features {
@@ -267,10 +269,10 @@
 
 .pb-home-feature-card {
   padding: clamp(14px, calc(4.8vh - 18px), 76px) clamp(14px, 1.9vw, 36px);
-  border-radius: clamp(10px, 1vw, 16px);
+  border-radius: clamp(16px, 1.4vw, 22px);
   background: var(--pb-surface);
-  border: 1px solid var(--pb-border-subtle);
-  box-shadow: var(--pb-shadow-sm);
+  border: none;
+  box-shadow: var(--pb-shadow-pane);
 }
 
 .pb-home-feature-head {

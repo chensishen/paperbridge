@@ -197,19 +197,11 @@ export function SelectionToolbar({
     disabled: boolean,
     variant: "default" | "primary" | "mark" | "active" = "default"
   ): React.CSSProperties => ({
-    minHeight: "29px",
+    minHeight: "30px",
     minWidth: "46px",
-    padding: "3px 10px",
-    borderRadius: "7px",
-    border: disabled
-      ? "1px solid var(--pb-border-light)"
-      : variant === "primary"
-        ? "1px solid var(--pb-accent)"
-        : variant === "mark"
-          ? "1px solid #ca8a04"
-          : variant === "active"
-            ? "1px solid var(--pb-accent)"
-            : "1px solid var(--pb-border-light)",
+    padding: "3px 12px",
+    borderRadius: "999px",
+    border: "none",
     background: disabled
       ? "var(--pb-surface-subtle)"
       : variant === "primary"
@@ -217,8 +209,8 @@ export function SelectionToolbar({
         : variant === "mark"
           ? "var(--pb-warn-bg)"
           : variant === "active"
-            ? "var(--pb-ai-bg)"
-            : "var(--pb-surface)",
+            ? "var(--pb-accent-tonal)"
+            : "var(--pb-surface-subtle)",
     color: disabled
       ? "var(--pb-text-muted)"
       : variant === "primary"
@@ -226,7 +218,7 @@ export function SelectionToolbar({
         : variant === "mark"
           ? "var(--pb-warn)"
           : variant === "active"
-            ? "var(--pb-accent)"
+            ? "var(--pb-accent-tonal-text)"
             : "var(--pb-text)",
     cursor: disabled ? "not-allowed" : "pointer",
     fontWeight: variant === "default" ? 500 : 600,
@@ -257,10 +249,10 @@ export function SelectionToolbar({
         zIndex: 950,
         maxWidth: "min(400px, calc(100vw - 24px))",
         background: "var(--pb-surface)",
-        border: "1px solid var(--pb-border)",
-        borderRadius: "10px",
-        boxShadow: "0 10px 28px rgba(15, 23, 42, 0.16)",
-        padding: "6px 8px",
+        border: "none",
+        borderRadius: "20px",
+        boxShadow: "var(--pb-shadow-md)",
+        padding: "8px 10px",
         display: "flex",
         flexDirection: "column",
         gap: "7px",
@@ -643,7 +635,7 @@ export function SelectionToolbar({
                     minHeight: "26px",
                     padding: "2px 9px",
                     borderRadius: "5px",
-                    border: "1px solid #ca8a04",
+                    border: "1px solid color-mix(in srgb, var(--pb-warn) 32%, transparent)",
                     background: "var(--pb-warn-bg)",
                     color: "var(--pb-warn)",
                     fontWeight: 600,

@@ -76,7 +76,8 @@ export function ConfirmDialog({
         position: "fixed",
         inset: 0,
         zIndex: 1500,
-        background: "rgba(15, 23, 42, 0.55)",
+        background: "rgba(15, 23, 42, 0.36)",
+        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -89,10 +90,10 @@ export function ConfirmDialog({
           width: "100%",
           maxWidth: "460px",
           background: "var(--pb-surface)",
-          border: "1px solid var(--pb-border)",
-          borderRadius: "10px",
-          padding: "20px",
-          boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
+          border: "none",
+          borderRadius: "24px",
+          padding: "24px 26px",
+          boxShadow: "var(--pb-shadow-md)",
         }}
       >
         <h2 style={{ marginTop: 0, marginBottom: "10px", fontSize: "1.08rem" }}>{title}</h2>
@@ -114,7 +115,7 @@ export function ConfirmDialog({
                 ? "var(--pb-danger)"
                 : act.variant === "primary"
                   ? "var(--pb-accent)"
-                  : "var(--pb-surface)";
+                  : "var(--pb-surface-subtle)";
             const color =
               act.variant === "danger" || act.variant === "primary"
                 ? "#ffffff"
@@ -127,14 +128,11 @@ export function ConfirmDialog({
                 data-testid={`pb-dialog-action-${act.id}`}
                 onClick={act.onClick}
                 style={{
-                  minHeight: "34px",
-                  minWidth: "72px",
-                  padding: "6px 14px",
-                  borderRadius: "6px",
-                  border:
-                    act.variant === "danger" || act.variant === "primary"
-                      ? "none"
-                      : "1px solid var(--pb-border)",
+                  minHeight: "36px",
+                  minWidth: "74px",
+                  padding: "6px 16px",
+                  borderRadius: "999px",
+                  border: "none",
                   background: bg,
                   color,
                   fontWeight: act.variant === "primary" || act.variant === "danger" ? 600 : 500,

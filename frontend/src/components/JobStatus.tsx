@@ -59,21 +59,21 @@ export function JobStatus({
             data-job-status={job.status}
             aria-busy={isActive ? "true" : undefined}
             style={{
-              padding: "8px 10px",
-              borderRadius: "7px",
+              padding: "10px 12px",
+              borderRadius: "14px",
               border: `1px solid ${
                 job.status === "failed"
-                  ? "var(--pb-danger)"
+                  ? "color-mix(in srgb, var(--pb-danger) 28%, transparent)"
                   : job.status === "superseded"
-                    ? "var(--pb-border-light)"
-                    : "var(--pb-accent)"
+                    ? "transparent"
+                    : "color-mix(in srgb, var(--pb-accent) 26%, transparent)"
               }`,
               background:
                 job.status === "failed"
                   ? "var(--pb-danger-bg)"
                   : job.status === "superseded"
                     ? "var(--pb-surface-subtle)"
-                    : "var(--pb-surface)",
+                    : "var(--pb-ai-bg)",
               opacity: job.status === "superseded" ? 0.72 : 1,
               fontSize: "0.82rem",
             }}
@@ -142,11 +142,13 @@ export function JobStatus({
                   onClick={() => onCancel(job.id)}
                   style={{
                     minHeight: "28px",
-                    padding: "3px 10px",
-                    borderRadius: "5px",
-                    border: "1px solid var(--pb-border)",
+                    padding: "3px 12px",
+                    borderRadius: "999px",
+                    border: "none",
                     background: "var(--pb-surface)",
                     color: "var(--pb-text)",
+                    boxShadow: "var(--pb-shadow-sm)",
+                    fontWeight: 500,
                     cursor: "pointer",
                   }}
                 >
@@ -162,8 +164,8 @@ export function JobStatus({
                     onClick={() => onRetry(t)}
                     style={{
                       minHeight: "28px",
-                      padding: "3px 10px",
-                      borderRadius: "5px",
+                      padding: "3px 12px",
+                      borderRadius: "999px",
                       border: "none",
                       background: "var(--pb-accent)",
                       color: "var(--pb-accent-contrast)",
@@ -179,11 +181,13 @@ export function JobStatus({
                     onClick={() => onEditAndRetry(t)}
                     style={{
                       minHeight: "28px",
-                      padding: "3px 10px",
-                      borderRadius: "5px",
-                      border: "1px solid var(--pb-border)",
+                      padding: "3px 12px",
+                      borderRadius: "999px",
+                      border: "none",
                       background: "var(--pb-surface)",
                       color: "var(--pb-text)",
+                      boxShadow: "var(--pb-shadow-sm)",
+                      fontWeight: 500,
                       cursor: "pointer",
                     }}
                   >
@@ -198,9 +202,9 @@ export function JobStatus({
                   onClick={() => onDismiss(job.id)}
                   style={{
                     minHeight: "28px",
-                    padding: "3px 8px",
-                    borderRadius: "5px",
-                    border: "1px solid transparent",
+                    padding: "3px 10px",
+                    borderRadius: "999px",
+                    border: "none",
                     background: "transparent",
                     color: "var(--pb-text-muted)",
                     cursor: "pointer",

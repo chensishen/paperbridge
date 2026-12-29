@@ -38,7 +38,8 @@ export function ConsentDialog({
         position: "fixed",
         inset: 0,
         zIndex: 1550,
-        background: "rgba(15, 23, 42, 0.58)",
+        background: "rgba(15, 23, 42, 0.36)",
+        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -50,22 +51,22 @@ export function ConsentDialog({
           width: "100%",
           maxWidth: "480px",
           background: "var(--pb-surface)",
-          border: "1px solid var(--pb-border)",
-          borderRadius: "10px",
-          padding: "20px",
-          boxShadow: "0 12px 28px rgba(0, 0, 0, 0.24)",
+          border: "none",
+          borderRadius: "24px",
+          padding: "24px 26px",
+          boxShadow: "var(--pb-shadow-md)",
         }}
       >
-        <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>确认向第三方模型发送论文内容</h2>
+        <h2 style={{ marginTop: 0, fontSize: "1.12rem" }}>确认向第三方模型发送论文内容</h2>
         <div
           style={{
-            padding: "10px 12px",
-            borderRadius: "6px",
+            padding: "12px 14px",
+            borderRadius: "14px",
             background: "var(--pb-warn-bg)",
             color: "var(--pb-warn)",
-            border: "1px solid var(--pb-warn)",
+            border: "1px solid color-mix(in srgb, var(--pb-warn) 24%, transparent)",
             fontSize: "0.85rem",
-            marginBottom: "12px",
+            marginBottom: "14px",
           }}
         >
           提示：本次请求的内容将发送到第三方服务进行处理。拒绝授权不会影响本地阅读、搜索、证据回跳、笔记与导出。
@@ -100,12 +101,13 @@ export function ConsentDialog({
             data-testid="pb-consent-deny"
             onClick={onDeny}
             style={{
-              minHeight: "34px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              minHeight: "36px",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -116,12 +118,12 @@ export function ConsentDialog({
             data-testid="pb-consent-session"
             onClick={() => onAllow("session")}
             style={{
-              minHeight: "34px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-accent)",
-              background: "var(--pb-ai-bg)",
-              color: "var(--pb-accent)",
+              minHeight: "36px",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-accent-tonal)",
+              color: "var(--pb-accent-tonal-text)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -133,9 +135,9 @@ export function ConsentDialog({
             data-testid="pb-consent-always"
             onClick={() => onAllow("always")}
             style={{
-              minHeight: "34px",
-              padding: "6px 14px",
-              borderRadius: "6px",
+              minHeight: "36px",
+              padding: "6px 18px",
+              borderRadius: "999px",
               border: "none",
               background: "var(--pb-accent)",
               color: "var(--pb-accent-contrast)",

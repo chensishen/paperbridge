@@ -64,7 +64,8 @@ export function UnlockDialog({
         position: "fixed",
         inset: 0,
         zIndex: 1600,
-        background: "rgba(15, 23, 42, 0.58)",
+        background: "rgba(15, 23, 42, 0.36)",
+        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -77,10 +78,10 @@ export function UnlockDialog({
           width: "100%",
           maxWidth: "420px",
           background: "var(--pb-surface)",
-          border: "1px solid var(--pb-border)",
-          borderRadius: "10px",
-          padding: "20px",
-          boxShadow: "0 12px 28px rgba(0, 0, 0, 0.24)",
+          border: "none",
+          borderRadius: "24px",
+          padding: "24px 26px",
+          boxShadow: "var(--pb-shadow-md)",
           display: "flex",
           flexDirection: "column",
           gap: "12px",
@@ -111,11 +112,11 @@ export function UnlockDialog({
             placeholder="输入访问密码或 pbllm_ 限时令牌"
             style={{
               width: "100%",
-              minHeight: "36px",
-              padding: "6px 10px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              minHeight: "40px",
+              padding: "8px 14px",
+              borderRadius: "14px",
+              border: "1px solid transparent",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
             }}
           />
@@ -134,11 +135,11 @@ export function UnlockDialog({
             role="alert"
             data-testid="pb-unlock-error"
             style={{
-              padding: "8px 10px",
-              borderRadius: "6px",
+              padding: "10px 14px",
+              borderRadius: "14px",
               background: "var(--pb-danger-bg)",
               color: "var(--pb-danger)",
-              border: "1px solid var(--pb-danger)",
+              border: "1px solid color-mix(in srgb, var(--pb-danger) 24%, transparent)",
               fontSize: "0.82rem",
             }}
           >
@@ -155,12 +156,13 @@ export function UnlockDialog({
               onCancel();
             }}
             style={{
-              minHeight: "34px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              minHeight: "36px",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -171,9 +173,9 @@ export function UnlockDialog({
             data-testid="pb-unlock-submit-btn"
             disabled={submitting}
             style={{
-              minHeight: "34px",
-              padding: "6px 16px",
-              borderRadius: "6px",
+              minHeight: "36px",
+              padding: "6px 18px",
+              borderRadius: "999px",
               border: "none",
               background: "var(--pb-accent)",
               color: "var(--pb-accent-contrast)",

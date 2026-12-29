@@ -110,9 +110,9 @@ export function TopBar({
         alignItems: "center",
         justifyContent: "space-between",
         gap: "5px 6px",
-        padding: "5px 10px",
-        borderBottom: "1px solid var(--pb-border-light)",
-        background: "var(--pb-surface)",
+        padding: "8px 12px",
+        borderBottom: "none",
+        background: "transparent",
         flexShrink: 0,
         zIndex: 80,
       }}
@@ -128,14 +128,13 @@ export function TopBar({
             style={{
               minHeight: "30px",
               minWidth: "30px",
-              padding: "4px 8px",
-              borderRadius: "6px",
-              border: !leftCollapsed
-                ? "1px solid var(--pb-accent)"
-                : "1px solid var(--pb-border-light)",
-              background: !leftCollapsed ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-              color: !leftCollapsed ? "var(--pb-accent)" : "var(--pb-text)",
+              padding: "4px 11px",
+              borderRadius: "999px",
+              border: "none",
+              background: !leftCollapsed ? "var(--pb-accent-tonal)" : "var(--pb-surface)",
+              color: !leftCollapsed ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
               fontWeight: !leftCollapsed ? 600 : 500,
+              boxShadow: "var(--pb-shadow-sm)",
               cursor: "pointer",
               whiteSpace: "nowrap",
             }}
@@ -144,28 +143,24 @@ export function TopBar({
           </button>
         )}
 
-        {!currentPaper ? (
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-            <img
-              src="/paperbridge.svg"
-              alt=""
-              aria-hidden="true"
-              data-testid="pb-brand-logo"
-              width={24}
-              height={24}
-              style={{
-                display: "block",
-                width: "24px",
-                height: "24px",
-                borderRadius: "6px",
-                flexShrink: 0,
-              }}
-            />
-            <strong style={{ fontSize: "0.98rem" }}>PaperBridge</strong>
-          </span>
-        ) : (
-          <strong style={{ fontSize: "0.98rem" }}>PaperBridge</strong>
-        )}
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", flexShrink: 0 }}>
+          <img
+            src="/paperbridge.svg"
+            alt=""
+            aria-hidden="true"
+            data-testid="pb-brand-logo"
+            width={24}
+            height={24}
+            style={{
+              display: "block",
+              width: "24px",
+              height: "24px",
+              borderRadius: "6px",
+              flexShrink: 0,
+            }}
+          />
+          <strong style={{ fontSize: "0.98rem", letterSpacing: "-0.01em" }}>PaperBridge</strong>
+        </span>
 
         {currentPaper && (
           <div style={{ position: "relative", minWidth: 0 }}>
@@ -173,19 +168,21 @@ export function TopBar({
               type="button"
               data-testid="pb-current-paper-title"
               aria-expanded={showPapersMenu}
+              title={currentPaper.title}
               aria-label={`当前论文：${currentPaper.title}，点击切换论文列表`}
               onClick={() => onSetShowPapersMenu((v) => !v)}
               style={{
-                maxWidth: breakpoint === "narrow" ? "120px" : "136px",
+                maxWidth: breakpoint === "narrow" ? "200px" : "min(340px, 26vw)",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
                 minHeight: "30px",
-                padding: "4px 8px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface-subtle)",
+                padding: "4px 12px",
+                borderRadius: "999px",
+                border: "none",
+                background: "var(--pb-surface)",
                 color: "var(--pb-text)",
+                boxShadow: "var(--pb-shadow-sm)",
                 cursor: "pointer",
                 fontWeight: 500,
               }}
@@ -203,10 +200,10 @@ export function TopBar({
                   zIndex: 200,
                   minWidth: "260px",
                   background: "var(--pb-surface)",
-                  border: "1px solid var(--pb-border)",
-                  borderRadius: "8px",
-                  boxShadow: "0 6px 18px rgba(0,0,0,0.16)",
-                  padding: "6px",
+                  border: "none",
+                  borderRadius: "18px",
+                  boxShadow: "var(--pb-shadow-md)",
+                  padding: "8px",
                 }}
               >
                 {papersList.map((p) => (
@@ -230,10 +227,11 @@ export function TopBar({
                         flex: 1,
                         textAlign: "left",
                         border: "none",
-                        background: p.is_current ? "var(--pb-ai-bg)" : "transparent",
-                        color: "var(--pb-text)",
-                        padding: "4px 6px",
-                        borderRadius: "4px",
+                        background: p.is_current ? "var(--pb-accent-tonal)" : "transparent",
+                        color: p.is_current ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
+                        fontWeight: p.is_current ? 600 : 400,
+                        padding: "6px 12px",
+                        borderRadius: "999px",
                         cursor: "pointer",
                       }}
                     >
@@ -253,11 +251,11 @@ export function TopBar({
             onClick={onOpenImport}
             style={{
               minHeight: "32px",
-              padding: "4px 12px",
-              borderRadius: "7px",
-              border: "1px solid var(--pb-accent)",
-              background: "var(--pb-ai-bg)",
-              color: "var(--pb-accent)",
+              padding: "4px 14px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-accent)",
+              color: "var(--pb-accent-contrast)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -268,8 +266,8 @@ export function TopBar({
       </div>
 
       {currentPaper && (
-        <div className="pb-topbar-page-controls" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          <form onSubmit={onPageJumpSubmit} className="pb-control-group" style={{ padding: "2px 8px 2px 3px", gap: "5px" }}>
+        <div className="pb-topbar-page-controls pb-docs-toolbar-pill">
+          <form onSubmit={onPageJumpSubmit} className="pb-control-group" style={{ padding: "1px 4px", gap: "5px" }}>
             <label htmlFor="pb-page-input" className="pb-sr-only">
               页码跳转
             </label>
@@ -286,13 +284,13 @@ export function TopBar({
                 if (inlineNavError) setInlineNavError(null);
               }}
               style={{
-                width: "44px",
-                minHeight: "28px",
+                width: "40px",
+                minHeight: "26px",
                 padding: "2px 4px",
                 textAlign: "center",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
+                borderRadius: "999px",
+                border: "none",
+                background: "var(--pb-surface-subtle)",
                 color: "var(--pb-text)",
                 fontWeight: 600,
               }}
@@ -301,6 +299,8 @@ export function TopBar({
               / {currentPaper.page_count} 页
             </span>
           </form>
+
+          <span className="pb-toolbar-divider" aria-hidden="true" />
 
           <div className="pb-control-group">
             <button
@@ -340,10 +340,10 @@ export function TopBar({
               }}
               style={{
                 minHeight: "28px",
-                padding: "2px 6px",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
+                padding: "2px 8px",
+                borderRadius: "999px",
+                border: "none",
+                background: "var(--pb-surface-subtle)",
                 color: "var(--pb-text)",
                 fontSize: "0.8rem",
               }}
@@ -384,12 +384,14 @@ export function TopBar({
             </button>
           </div>
 
+          <span className="pb-toolbar-divider" aria-hidden="true" />
+
           <div
             role="group"
             aria-label="双击选区粒度"
             data-testid="pb-topbar-selection-unit"
             className="pb-control-group"
-            style={{ padding: "2px 4px", gap: "2px" }}
+            style={{ padding: "1px 4px", gap: "2px" }}
           >
             <span
               style={{
@@ -482,14 +484,13 @@ export function TopBar({
                   style={{
                     minHeight: "26px",
                     minWidth: "28px",
-                    padding: "1px 7px",
-                    borderRadius: "6px",
-                    border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
-                    background: active ? "var(--pb-surface)" : "transparent",
-                    color: active ? "var(--pb-accent)" : "var(--pb-text)",
+                    padding: "1px 8px",
+                    borderRadius: "999px",
+                    border: "1px solid transparent",
+                    background: active ? "var(--pb-accent-tonal)" : "transparent",
+                    color: active ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
                     fontWeight: active ? 600 : 400,
                     fontSize: "0.78rem",
-                    boxShadow: active ? "var(--pb-shadow-sm)" : "none",
                     cursor: "pointer",
                   }}
                 >
@@ -499,13 +500,15 @@ export function TopBar({
             })}
           </div>
 
+          <span className="pb-toolbar-divider" aria-hidden="true" />
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
               onExecuteSearch();
             }}
             className="pb-control-group"
-            style={{ gap: "4px", padding: "2px 3px" }}
+            style={{ gap: "4px", padding: "1px 2px" }}
           >
             <label htmlFor="pb-search-input" className="pb-sr-only">
               搜索论文全文
@@ -520,14 +523,14 @@ export function TopBar({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               style={{
-                width: breakpoint === "narrow" ? "96px" : "100px",
-                minHeight: "28px",
-                padding: "2px 8px",
-                borderRadius: "6px",
+                width: breakpoint === "narrow" ? "96px" : "104px",
+                minHeight: "26px",
+                padding: "2px 10px",
+                borderRadius: "999px",
                 border: "1px solid var(--pb-border-light)",
                 background: "var(--pb-surface)",
                 color: "var(--pb-text)",
-                fontSize: "0.82rem",
+                fontSize: "0.8rem",
               }}
             />
             <button
@@ -535,14 +538,14 @@ export function TopBar({
               data-testid="pb-search-submit"
               onClick={onExecuteSearch}
               style={{
-                minHeight: "28px",
+                minHeight: "26px",
                 padding: "2px 10px",
-                borderRadius: "6px",
+                borderRadius: "999px",
                 border: "none",
                 background: "var(--pb-surface)",
                 color: "var(--pb-text)",
                 fontWeight: 500,
-                fontSize: "0.82rem",
+                fontSize: "0.8rem",
                 cursor: "pointer",
                 boxShadow: "var(--pb-shadow-sm)",
               }}
@@ -559,11 +562,12 @@ export function TopBar({
                 onClick={onReturnToOriginalPosition}
                 style={{
                   minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-accent)",
-                  background: "var(--pb-ai-bg)",
-                  color: "var(--pb-accent)",
+                  padding: "4px 12px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "var(--pb-accent-tonal)",
+                  color: "var(--pb-accent-tonal-text)",
+                  boxShadow: "var(--pb-shadow-sm)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -577,8 +581,8 @@ export function TopBar({
                 style={{
                   minHeight: "30px",
                   minWidth: "28px",
-                  borderRadius: "5px",
-                  border: "1px solid transparent",
+                  borderRadius: "999px",
+                  border: "none",
                   background: "transparent",
                   color: "var(--pb-text-muted)",
                   cursor: "pointer",
@@ -619,14 +623,13 @@ export function TopBar({
           onClick={onOpenSettings}
           style={{
             minHeight: "30px",
-            padding: "4px 10px",
-            borderRadius: "6px",
-            border: showSettingsModal
-              ? "1px solid var(--pb-accent)"
-              : "1px solid var(--pb-border-light)",
-            background: showSettingsModal ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-            color: showSettingsModal ? "var(--pb-accent)" : "var(--pb-text)",
+            padding: "4px 12px",
+            borderRadius: "999px",
+            border: "none",
+            background: showSettingsModal ? "var(--pb-accent-tonal)" : "var(--pb-surface)",
+            color: showSettingsModal ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
             fontWeight: showSettingsModal ? 600 : 500,
+            boxShadow: "var(--pb-shadow-sm)",
             cursor: "pointer",
             whiteSpace: "nowrap",
           }}
@@ -639,11 +642,10 @@ export function TopBar({
             style={{
               display: "inline-flex",
               alignItems: "center",
-              borderRadius: "6px",
-              border: showTranslatedPdf
-                ? "1px solid var(--pb-accent)"
-                : "1px solid var(--pb-border-light)",
-              background: showTranslatedPdf ? "var(--pb-ai-bg)" : "var(--pb-surface)",
+              borderRadius: "999px",
+              border: "none",
+              background: showTranslatedPdf ? "var(--pb-accent-tonal)" : "var(--pb-surface)",
+              boxShadow: "var(--pb-shadow-sm)",
               overflow: "hidden",
             }}
           >
@@ -666,10 +668,10 @@ export function TopBar({
               }}
               style={{
                 minHeight: "28px",
-                padding: "3px 8px",
+                padding: "3px 10px",
                 border: "none",
                 background: "transparent",
-                color: showTranslatedPdf ? "var(--pb-accent)" : "var(--pb-text)",
+                color: showTranslatedPdf ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
                 fontWeight: showTranslatedPdf ? 600 : 500,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -696,11 +698,11 @@ export function TopBar({
               }}
               style={{
                 minHeight: "28px",
-                minWidth: "24px",
-                padding: "3px 6px",
+                minWidth: "26px",
+                padding: "3px 7px",
                 border: "none",
                 borderLeft: showTranslatedPdf
-                  ? "1px solid var(--pb-accent)"
+                  ? "1px solid color-mix(in srgb, var(--pb-accent-tonal-text) 22%, transparent)"
                   : "1px solid var(--pb-border-light)",
                 background:
                   showTranslatedPdf && showTranslateMenu ? "var(--pb-accent)" : "transparent",
@@ -708,7 +710,7 @@ export function TopBar({
                   showTranslatedPdf && showTranslateMenu
                     ? "var(--pb-accent-contrast)"
                     : showTranslatedPdf
-                      ? "var(--pb-accent)"
+                      ? "var(--pb-accent-tonal-text)"
                       : "var(--pb-text-muted)",
                 cursor: "pointer",
                 fontSize: "0.74rem",
@@ -734,14 +736,13 @@ export function TopBar({
             onClick={onToggleRightCollapsed}
             style={{
               minHeight: "30px",
-              padding: "4px 10px",
-              borderRadius: "6px",
-              border: !rightCollapsed
-                ? "1px solid var(--pb-accent)"
-                : "1px solid var(--pb-border-light)",
-              background: !rightCollapsed ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-              color: !rightCollapsed ? "var(--pb-accent)" : "var(--pb-text)",
+              padding: "4px 12px",
+              borderRadius: "999px",
+              border: "none",
+              background: !rightCollapsed ? "var(--pb-accent-tonal)" : "var(--pb-surface)",
+              color: !rightCollapsed ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
               fontWeight: !rightCollapsed ? 600 : 500,
+              boxShadow: "var(--pb-shadow-sm)",
               cursor: "pointer",
               display: "inline-flex",
               alignItems: "center",

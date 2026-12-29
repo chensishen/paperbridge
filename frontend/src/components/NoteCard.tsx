@@ -96,10 +96,10 @@ export function NoteCard({
       data-testid={`pb-note-card-${note.id}`}
       data-note-id={note.id}
       style={{
-        border: `1px solid ${expanded ? "var(--pb-accent)" : "var(--pb-border-light)"}`,
-        borderRadius: "8px",
-        background: "var(--pb-surface)",
-        padding: "8px 10px",
+        border: expanded ? "1.5px solid var(--pb-accent)" : "1px solid transparent",
+        borderRadius: "14px",
+        background: "var(--pb-surface-subtle)",
+        padding: "10px 12px",
       }}
     >
       {/* Header row: single-click locates in PDF, double-click opens editor, small icon button deletes */}
@@ -155,11 +155,11 @@ export function NoteCard({
                 style={{
                   marginLeft: "6px",
                   fontSize: "0.72rem",
-                  padding: "1px 5px",
-                  borderRadius: "4px",
+                  padding: "2px 8px",
+                  borderRadius: "999px",
                   background: "var(--pb-warn-bg)",
                   color: "var(--pb-warn)",
-                  border: "1px solid var(--pb-warn)",
+                  border: "none",
                 }}
               >
                 ⚠ 锚点失效
@@ -275,10 +275,10 @@ export function NoteCard({
             <div
               data-testid="pb-note-assist-readonly"
               style={{
-                padding: "8px 10px",
-                borderRadius: "6px",
+                padding: "10px 12px",
+                borderRadius: "12px",
                 background: "var(--pb-ai-bg)",
-                border: "1px solid var(--pb-border-light)",
+                border: "none",
               }}
             >
               <div
@@ -294,10 +294,10 @@ export function NoteCard({
                   style={{
                     fontSize: "0.72rem",
                     fontWeight: 600,
-                    padding: "1px 5px",
-                    borderRadius: "4px",
-                    background: "var(--pb-accent)",
-                    color: "var(--pb-accent-contrast)",
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    background: "var(--pb-accent-tonal)",
+                    color: "var(--pb-accent-tonal-text)",
                   }}
                 >
                   AI 生成 · {assistKindLabel}
@@ -306,10 +306,11 @@ export function NoteCard({
                   <span
                     style={{
                       fontSize: "0.72rem",
-                      padding: "1px 5px",
-                      borderRadius: "4px",
-                      border: "1px solid var(--pb-border)",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                      border: "none",
                       background: "var(--pb-surface)",
+                      color: "var(--pb-text-muted)",
                     }}
                   >
                     演示模式
@@ -379,9 +380,9 @@ export function NoteCard({
               placeholder="写下你的理解、疑问或结论…"
               style={{
                 width: "100%",
-                padding: "6px 8px",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border)",
+                padding: "8px 12px",
+                borderRadius: "12px",
+                border: "1px solid transparent",
                 background: "var(--pb-surface)",
                 color: "var(--pb-text)",
                 resize: "vertical",
@@ -407,9 +408,9 @@ export function NoteCard({
                 onClick={onToggleExpand}
                 style={{
                   minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
+                  padding: "4px 12px",
+                  borderRadius: "999px",
+                  border: "none",
                   background: "var(--pb-surface)",
                   color: "var(--pb-text-muted)",
                   cursor: "pointer",
@@ -425,8 +426,8 @@ export function NoteCard({
                 onClick={onSaveAnnotation}
                 style={{
                   minHeight: "30px",
-                  padding: "4px 12px",
-                  borderRadius: "5px",
+                  padding: "4px 14px",
+                  borderRadius: "999px",
                   border: "none",
                   background: "var(--pb-accent)",
                   color: "var(--pb-accent-contrast)",

@@ -119,7 +119,9 @@ export function AiAssistantPane({
               height: "100%",
               flexDirection: "column",
               background: "var(--pb-surface)",
-              borderLeft: "1px solid var(--pb-border-light)",
+              borderRadius: "var(--pb-pane-radius)",
+              boxShadow: "var(--pb-shadow-pane)",
+              overflow: "hidden",
             }
           : {
               display: rightCollapsed ? "none" : "flex",
@@ -131,8 +133,9 @@ export function AiAssistantPane({
               zIndex: 60,
               flexDirection: "column",
               background: "var(--pb-surface)",
-              borderLeft: "1px solid var(--pb-border)",
-              boxShadow: "-4px 0 18px rgba(0,0,0,0.22)",
+              borderRadius: "var(--pb-pane-radius)",
+              boxShadow: "var(--pb-shadow-md)",
+              overflow: "hidden",
             }
       }
     >
@@ -141,9 +144,8 @@ export function AiAssistantPane({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          minHeight: "38px",
-          padding: "0 12px",
-          borderBottom: "1px solid var(--pb-border-light)",
+          minHeight: "42px",
+          padding: "4px 14px 0",
           flexShrink: 0,
           gap: "8px",
         }}
@@ -170,12 +172,13 @@ export function AiAssistantPane({
               onClick={llmUnlocked ? onRelockLlm : onOpenUnlock}
               style={{
                 minHeight: "26px",
-                padding: "2px 8px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border-light)",
+                padding: "2px 10px",
+                borderRadius: "999px",
+                border: "none",
                 background: "var(--pb-surface-subtle)",
                 color: "var(--pb-text)",
                 fontSize: "0.74rem",
+                fontWeight: 500,
                 cursor: "pointer",
               }}
             >
@@ -192,11 +195,11 @@ export function AiAssistantPane({
             data-testid="pb-llm-disabled-banner"
             style={{
               marginBottom: "10px",
-              padding: "8px 10px",
-              borderRadius: "7px",
+              padding: "10px 12px",
+              borderRadius: "12px",
               background: "var(--pb-warn-bg)",
               color: "var(--pb-warn)",
-              border: "1px solid var(--pb-warn)",
+              border: "1px solid color-mix(in srgb, var(--pb-warn) 28%, transparent)",
               fontSize: "0.8rem",
               lineHeight: 1.5,
             }}
@@ -213,11 +216,11 @@ export function AiAssistantPane({
             data-testid="pb-llm-locked-banner"
             style={{
               marginBottom: "10px",
-              padding: "9px 10px",
-              borderRadius: "7px",
+              padding: "10px 12px",
+              borderRadius: "12px",
               background: authStatus === "expired" ? "var(--pb-danger-bg)" : "var(--pb-warn-bg)",
               color: authStatus === "expired" ? "var(--pb-danger)" : "var(--pb-warn)",
-              border: `1px solid ${authStatus === "expired" ? "var(--pb-danger)" : "var(--pb-warn)"}`,
+              border: `1px solid color-mix(in srgb, ${authStatus === "expired" ? "var(--pb-danger)" : "var(--pb-warn)"} ${authStatus === "expired" ? "28%" : "20%"}, transparent)`,
               fontSize: "0.8rem",
               lineHeight: 1.5,
               display: "flex",
@@ -228,8 +231,13 @@ export function AiAssistantPane({
             }}
           >
             <span style={{ flex: 1, minWidth: "160px" }}>
-              {authNotice ||
-                "AI 问答、解释与 AI 翻译已受密码保护（令牌仅保存在内存中，不保存密码）。"}
+              {authNotice || (
+                <>
+                  解锁后可用 AI 问答、解释与翻译，
+                  <br />
+                  本地阅读与笔记不受影响。
+                </>
+              )}
             </span>
             <button
               type="button"
@@ -237,8 +245,8 @@ export function AiAssistantPane({
               onClick={onOpenUnlock}
               style={{
                 minHeight: "28px",
-                padding: "3px 10px",
-                borderRadius: "5px",
+                padding: "4px 12px",
+                borderRadius: "999px",
                 border: "none",
                 background: "var(--pb-accent)",
                 color: "var(--pb-accent-contrast)",
@@ -275,10 +283,16 @@ export function AiAssistantPane({
 
       {/* Bottom Ask Input Form (ScopeSelector placed directly before 入门/学术 controls) */}
       <form
-        onSubmit={(e) => void onSubmitAsk(e)}
+        onSubmit={(e) => {
+          if (llmLocked && !askDraft.trim() && !providerNotReady && !allScopesUnavailable) {
+            e.preventDefault();
+            onOpenUnlock();
+            return;
+          }
+          void onSubmitAsk(e);
+        }}
         style={{
-          padding: "10px 12px",
-          borderTop: "1px solid var(--pb-border-light)",
+          padding: "8px 12px 12px",
           background: "var(--pb-surface)",
           flexShrink: 0,
         }}
@@ -303,10 +317,10 @@ export function AiAssistantPane({
           }}
           style={{
             width: "100%",
-            padding: "6px 8px",
-            borderRadius: "6px",
-            border: "1px solid var(--pb-border)",
-            background: providerNotReady ? "var(--pb-surface-subtle)" : "var(--pb-surface)",
+            padding: "9px 14px",
+            borderRadius: "16px",
+            border: "none",
+            background: "var(--pb-surface-subtle)",
             color: "var(--pb-text)",
             resize: "vertical",
           }}
@@ -314,14 +328,22 @@ export function AiAssistantPane({
         <div
           style={{
             display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "6px",
+            flexDirection: "column",
+            gap: "7px",
             marginTop: "6px",
-            flexWrap: "wrap",
           }}
         >
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+          <div
+            data-testid="pb-ask-controls-row"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              flexWrap: "nowrap",
+              overflowX: "auto",
+              scrollbarWidth: "none",
+            }}
+          >
             <ScopeSelector
               selectedScope={selectedScope}
               scopes={scopes}
@@ -347,11 +369,13 @@ export function AiAssistantPane({
               aria-label="解释级别"
               style={{
                 display: "inline-flex",
+                alignItems: "center",
+                flexShrink: 0,
                 padding: "2px",
-                borderRadius: "6px",
+                borderRadius: "999px",
                 background: "var(--pb-surface-subtle)",
-                border: "1px solid var(--pb-border-subtle)",
-                gap: "2px",
+                border: "none",
+                gap: "1px",
               }}
             >
               {(["intro", "academic"] as ExplainLevel[]).map((lvl) => {
@@ -366,12 +390,14 @@ export function AiAssistantPane({
                     style={{
                       minHeight: "26px",
                       padding: "2px 7px",
-                      borderRadius: "5px",
-                      border: active ? "1px solid var(--pb-accent)" : "1px solid transparent",
-                      background: active ? "var(--pb-accent)" : "transparent",
-                      color: active ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                      borderRadius: "999px",
+                      border: "none",
+                      background: active ? "var(--pb-surface)" : "transparent",
+                      color: active ? "var(--pb-accent)" : "var(--pb-text)",
+                      boxShadow: active ? "var(--pb-shadow-sm)" : "none",
                       fontWeight: active ? 600 : 400,
-                      fontSize: "0.74rem",
+                      fontSize: "0.72rem",
+                      whiteSpace: "nowrap",
                       cursor: "pointer",
                     }}
                   >
@@ -381,55 +407,78 @@ export function AiAssistantPane({
               })}
             </div>
 
-            <select
-              id="pb-answer-lang"
-              aria-label="回答语言"
-              data-testid="pb-answer-lang-select"
-              value={answerLanguage}
-              onChange={(e) => onChangeAnswerLanguage(e.target.value as AnswerLanguage)}
+            <div
               style={{
-                minHeight: "28px",
-                padding: "2px 6px",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
-                color: "var(--pb-text)",
-                fontSize: "0.74rem",
+                display: "inline-flex",
+                alignItems: "center",
+                flexShrink: 0,
+                padding: "2px",
+                borderRadius: "999px",
+                background: "var(--pb-surface-subtle)",
               }}
             >
-              <option value="zh">中文</option>
-              <option value="en">EN</option>
-            </select>
+              <select
+                id="pb-answer-lang"
+                aria-label="回答语言"
+                data-testid="pb-answer-lang-select"
+                value={answerLanguage}
+                onChange={(e) => onChangeAnswerLanguage(e.target.value as AnswerLanguage)}
+                style={{
+                  appearance: "none",
+                  WebkitAppearance: "none",
+                  minHeight: "26px",
+                  padding: "2px 21px 2px 9px",
+                  borderRadius: "999px",
+                  border: "none",
+                  backgroundColor: "var(--pb-surface)",
+                  backgroundImage:
+                    "linear-gradient(45deg, transparent 50%, var(--pb-accent) 50%), linear-gradient(135deg, var(--pb-accent) 50%, transparent 50%)",
+                  backgroundPosition: "calc(100% - 11px) 50%, calc(100% - 7px) 50%",
+                  backgroundSize: "4px 4px, 4px 4px",
+                  backgroundRepeat: "no-repeat",
+                  color: "var(--pb-accent)",
+                  boxShadow: "var(--pb-shadow-sm)",
+                  fontWeight: 600,
+                  fontSize: "0.72rem",
+                  cursor: "pointer",
+                }}
+              >
+                <option value="zh">中文</option>
+                <option value="en">EN</option>
+              </select>
+            </div>
           </div>
 
-          <button
-            type="submit"
-            data-testid="pb-ask-submit-btn"
-            disabled={providerNotReady || allScopesUnavailable || !askDraft.trim()}
-            style={{
-              marginLeft: "auto",
-              minHeight: "30px",
-              padding: "4px 12px",
-              borderRadius: "6px",
-              border: "none",
-              background:
-                providerNotReady || allScopesUnavailable || !askDraft.trim()
-                  ? "var(--pb-surface-subtle)"
-                  : "var(--pb-accent)",
-              color:
-                providerNotReady || allScopesUnavailable || !askDraft.trim()
-                  ? "var(--pb-text-muted)"
-                  : "var(--pb-accent-contrast)",
-              fontWeight: 600,
-              fontSize: "0.8rem",
-              cursor:
-                providerNotReady || allScopesUnavailable || !askDraft.trim()
-                  ? "not-allowed"
-                  : "pointer",
-            }}
-          >
-            {llmLocked ? "解锁并提交" : needsConsentLabel ? "提交（需要授权）" : "提交提问"}
-          </button>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="submit"
+              data-testid="pb-ask-submit-btn"
+              disabled={providerNotReady || allScopesUnavailable || (!llmLocked && !askDraft.trim())}
+              style={{
+                minHeight: "32px",
+                padding: "4px 16px",
+                borderRadius: "999px",
+                border: "none",
+                background:
+                  providerNotReady || allScopesUnavailable || (!llmLocked && !askDraft.trim())
+                    ? "var(--pb-surface-subtle)"
+                    : "var(--pb-accent)",
+                color:
+                  providerNotReady || allScopesUnavailable || (!llmLocked && !askDraft.trim())
+                    ? "var(--pb-text-muted)"
+                    : "var(--pb-accent-contrast)",
+                fontWeight: 600,
+                fontSize: "0.8rem",
+                cursor:
+                  providerNotReady || allScopesUnavailable || (!llmLocked && !askDraft.trim())
+                    ? "not-allowed"
+                    : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {llmLocked ? "解锁并提交" : needsConsentLabel ? "提交（需要授权）" : "提交提问"}
+            </button>
+          </div>
         </div>
       </form>
     </aside>

@@ -446,7 +446,8 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
             padding: "20px",
             background: "var(--pb-surface)",
             color: "var(--pb-danger)",
-            border: "1px solid var(--pb-danger)",
+            border: "1px solid color-mix(in srgb, var(--pb-danger) 28%, transparent)",
+            borderRadius: "16px",
           }}
         >
           <span>此页渲染失败（第 {pageNumber} 页）</span>
@@ -455,11 +456,12 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
             onClick={() => onRetryRender(pageNumber)}
             style={{
               minHeight: "32px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
-              color: "var(--pb-text)",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-danger-bg)",
+              color: "var(--pb-danger)",
+              fontWeight: 600,
               cursor: "pointer",
             }}
           >
@@ -572,7 +574,7 @@ const PdfPageSlot = React.memo(function PdfPageSlot({
                   activeHighlight.kind === "toc" ||
                   (activeHighlight.kind === "evidence" && evidenceQuoteRects.length > 0)
                     ? "transparent"
-                    : "rgba(234, 179, 8, 0.22)",
+                    : "var(--pb-hl-bg)",
                 pointerEvents: "none",
                 color: "transparent",
                 overflow: "hidden",

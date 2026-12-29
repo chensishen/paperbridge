@@ -317,14 +317,15 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
             type="button"
             onClick={() => void handleCancelImport()}
             style={{
-              minHeight: "32px",
-              minWidth: "80px",
-              padding: "6px 14px",
+              minHeight: "34px",
+              minWidth: "84px",
+              padding: "6px 16px",
               marginTop: "8px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -361,11 +362,11 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
           data-testid="pb-import-error"
           style={{
             marginTop: "16px",
-            padding: "10px 14px",
-            borderRadius: "6px",
+            padding: "12px 14px",
+            borderRadius: "14px",
             background: "var(--pb-danger-bg)",
             color: "var(--pb-danger)",
-            border: "1px solid var(--pb-danger)",
+            border: "1px solid color-mix(in srgb, var(--pb-danger) 24%, transparent)",
             textAlign: "left",
           }}
         >
@@ -379,13 +380,14 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
             type="button"
             onClick={onClose}
             style={{
-              minHeight: "32px",
-              minWidth: "76px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              minHeight: "34px",
+              minWidth: "78px",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -433,7 +435,8 @@ export function ImportDialog({ inline = false, onImported, onClose }: ImportDial
         position: "fixed",
         inset: 0,
         zIndex: 1200,
-        background: "rgba(15, 23, 42, 0.5)",
+        background: "rgba(15, 23, 42, 0.36)",
+        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

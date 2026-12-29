@@ -835,10 +835,10 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
               maxHeight: "calc(100% - 24px)",
               overflowY: "auto",
               background: "var(--pb-surface)",
-              border: "1px solid var(--pb-border)",
-              borderRadius: "10px",
-              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.18)",
-              padding: "12px",
+              border: "none",
+              borderRadius: "20px",
+              boxShadow: "var(--pb-shadow-md)",
+              padding: "14px",
               display: "flex",
               flexDirection: "column",
               gap: "10px",
@@ -880,11 +880,11 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 onChange={(e) => setSelectedChapterId(e.target.value)}
                 style={{
                   flex: 1,
-                  minHeight: "28px",
-                  padding: "2px 6px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "30px",
+                  padding: "3px 10px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "var(--pb-surface-subtle)",
                   color: "var(--pb-text)",
                   fontSize: "0.78rem",
                 }}
@@ -907,13 +907,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 style={{
                   flex: 1,
                   minWidth: "96px",
-                  minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "6px",
+                  minHeight: "32px",
+                  padding: "4px 12px",
+                  borderRadius: "999px",
                   border: "none",
                   background:
                     translateActionDisabled || paper.file_missing
-                      ? "var(--pb-border-light)"
+                      ? "var(--pb-surface-subtle)"
                       : "var(--pb-accent)",
                   color:
                     translateActionDisabled || paper.file_missing
@@ -932,12 +932,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 disabled={translateActionDisabled || paper.file_missing}
                 onClick={() => void handleClickPaperTranslate()}
                 style={{
-                  minHeight: "30px",
-                  padding: "4px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "32px",
+                  padding: "4px 12px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "var(--pb-surface-subtle)",
                   color: translateActionDisabled ? "var(--pb-text-muted)" : "var(--pb-text)",
+                  fontWeight: 500,
                   fontSize: "0.78rem",
                   cursor: translateActionDisabled || paper.file_missing ? "not-allowed" : "pointer",
                 }}
@@ -954,12 +955,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    minHeight: "30px",
-                    padding: "4px 10px",
-                    borderRadius: "6px",
-                    border: "1px solid var(--pb-border-light)",
-                    background: "var(--pb-surface)",
+                    minHeight: "32px",
+                    padding: "4px 12px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "var(--pb-surface-subtle)",
                     color: "var(--pb-text)",
+                    fontWeight: 500,
                     textDecoration: "none",
                     fontSize: "0.78rem",
                   }}
@@ -985,11 +987,11 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   onChange={(e) => onChangeTranslateEngine(e.target.value as TranslateEngine)}
                   style={{
                     flex: 1,
-                    minHeight: "28px",
-                    padding: "2px 6px",
-                    borderRadius: "5px",
-                    border: "1px solid var(--pb-border-light)",
-                    background: "var(--pb-surface)",
+                    minHeight: "30px",
+                    padding: "3px 10px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "var(--pb-surface-subtle)",
                     color: "var(--pb-text)",
                     fontSize: "0.76rem",
                   }}
@@ -1033,11 +1035,11 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 onChange={(e) => setSelectedOrder(e.target.value as ReadingOrder)}
                 style={{
                   flex: 1,
-                  minHeight: "28px",
-                  padding: "2px 6px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "30px",
+                  padding: "3px 10px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "var(--pb-surface-subtle)",
                   color: "var(--pb-text)",
                   fontSize: "0.76rem",
                 }}
@@ -1054,12 +1056,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   void onReparsePaper(selectedOrder);
                 }}
                 style={{
-                  minHeight: "28px",
-                  padding: "2px 8px",
-                  borderRadius: "5px",
-                  border: "1px solid var(--pb-border-light)",
-                  background: "var(--pb-surface)",
+                  minHeight: "30px",
+                  padding: "3px 12px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "var(--pb-surface-subtle)",
                   color: "var(--pb-text)",
+                  fontWeight: 500,
                   fontSize: "0.75rem",
                   cursor: reparsingPaper ? "wait" : "pointer",
                   whiteSpace: "nowrap",
@@ -1078,12 +1081,13 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                   aria-expanded={showGlossary}
                   onClick={() => setShowGlossary((v) => !v)}
                   style={{
-                    minHeight: "28px",
-                    padding: "2px 9px",
-                    borderRadius: "5px",
-                    border: "1px solid var(--pb-border-light)",
-                    background: showGlossary ? "var(--pb-ai-bg)" : "var(--pb-surface)",
-                    color: showGlossary ? "var(--pb-accent)" : "var(--pb-text)",
+                    minHeight: "30px",
+                    padding: "3px 12px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: showGlossary ? "var(--pb-accent-tonal)" : "var(--pb-surface-subtle)",
+                    color: showGlossary ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
+                    fontWeight: showGlossary ? 600 : 500,
                     fontSize: "0.76rem",
                     cursor: "pointer",
                   }}
@@ -1098,11 +1102,11 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                     onClose();
                   }}
                   style={{
-                    minHeight: "28px",
-                    padding: "2px 9px",
-                    borderRadius: "5px",
-                    border: "1px solid var(--pb-border-light)",
-                    background: "var(--pb-surface)",
+                    minHeight: "30px",
+                    padding: "3px 12px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "var(--pb-surface-subtle)",
                     color: "var(--pb-text-muted)",
                     fontSize: "0.76rem",
                     cursor: "pointer",
@@ -1116,9 +1120,9 @@ export const TranslatedPdfPane = forwardRef<TranslatedPdfPaneHandle, TranslatedP
                 <div
                   data-testid="pb-glossary-panel"
                   style={{
-                    padding: "8px",
-                    borderRadius: "6px",
-                    border: "1px solid var(--pb-border-light)",
+                    padding: "10px",
+                    borderRadius: "14px",
+                    border: "none",
                     background: "var(--pb-surface-subtle)",
                     display: "flex",
                     flexDirection: "column",

@@ -22,10 +22,10 @@ function renderSnippetWithHighlights(snippet: string, highlights: number[][]): R
         <mark
           key={idx}
           style={{
-            background: "rgba(250, 204, 21, 0.45)",
+            background: "var(--pb-hl-bg-strong)",
             color: "inherit",
-            padding: "0 1px",
-            borderRadius: "2px",
+            padding: "0 2px",
+            borderRadius: "3px",
           }}
         >
           {snippet.slice(s, e)}
@@ -52,12 +52,12 @@ export function SearchPanel({ onSelectHit, onRetrySearch }: SearchPanelProps): R
           role="alert"
           data-testid="pb-search-error"
           style={{
-            padding: "8px 10px",
+            padding: "10px 12px",
             marginBottom: "10px",
-            borderRadius: "6px",
+            borderRadius: "14px",
             background: "var(--pb-danger-bg)",
             color: "var(--pb-danger)",
-            border: "1px solid var(--pb-danger)",
+            border: "1px solid color-mix(in srgb, var(--pb-danger) 24%, transparent)",
           }}
         >
           <div>{searchError}</div>
@@ -67,11 +67,12 @@ export function SearchPanel({ onSelectHit, onRetrySearch }: SearchPanelProps): R
             style={{
               marginTop: "6px",
               minHeight: "28px",
-              padding: "4px 10px",
-              borderRadius: "4px",
-              border: "1px solid var(--pb-danger)",
+              padding: "4px 12px",
+              borderRadius: "999px",
+              border: "none",
               background: "var(--pb-surface)",
               color: "var(--pb-danger)",
+              fontWeight: 600,
               cursor: "pointer",
             }}
           >
@@ -110,10 +111,10 @@ export function SearchPanel({ onSelectHit, onRetrySearch }: SearchPanelProps): R
                   style={{
                     width: "100%",
                     textAlign: "left",
-                    padding: "8px 10px",
-                    borderRadius: "6px",
-                    border: "1px solid var(--pb-border-light)",
-                    background: "var(--pb-surface)",
+                    padding: "10px 12px",
+                    borderRadius: "14px",
+                    border: "none",
+                    background: "var(--pb-surface-subtle)",
                     color: "var(--pb-text)",
                     cursor: "pointer",
                   }}

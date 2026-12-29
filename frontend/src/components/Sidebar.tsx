@@ -65,15 +65,16 @@ export function Sidebar({
 
   const tabBtnStyle = (active: boolean): React.CSSProperties => ({
     flex: 1,
-    minHeight: "38px",
-    padding: "6px 8px",
+    minHeight: "30px",
+    padding: "4px 8px",
     border: "none",
-    borderBottom: active ? "2px solid var(--pb-accent)" : "2px solid transparent",
-    background: active ? "var(--pb-surface)" : "transparent",
-    color: active ? "var(--pb-accent)" : "var(--pb-text-muted)",
+    borderRadius: "999px",
+    background: active ? "var(--pb-accent-tonal)" : "transparent",
+    color: active ? "var(--pb-accent-tonal-text)" : "var(--pb-text-muted)",
     fontWeight: active ? 600 : 500,
-    fontSize: "0.84rem",
+    fontSize: "0.82rem",
     cursor: "pointer",
+    whiteSpace: "nowrap",
   });
 
   return (
@@ -86,14 +87,15 @@ export function Sidebar({
         display: "flex",
         flexDirection: "column",
         background: "var(--pb-surface)",
-        borderRight: "1px solid var(--pb-border-light)",
+        borderRadius: "var(--pb-pane-radius)",
+        boxShadow: "var(--pb-shadow-pane)",
         overflow: "hidden",
       }}
     >
       <div
         role="tablist"
         aria-label="左栏视图切换"
-        style={{ display: "flex", borderBottom: "1px solid var(--pb-border-light)", flexShrink: 0 }}
+        style={{ display: "flex", gap: "4px", padding: "10px 10px 6px", flexShrink: 0 }}
       >
         <button
           type="button"
@@ -139,12 +141,12 @@ export function Sidebar({
             <span
               data-testid="pb-toc-source"
               style={{
-                fontSize: "0.75rem",
-                padding: "2px 7px",
-                borderRadius: "4px",
-                border: "1px solid var(--pb-border-light)",
+                fontSize: "0.72rem",
+                padding: "2px 8px",
+                borderRadius: "999px",
                 background: "var(--pb-surface-subtle)",
-                color: "var(--pb-text)",
+                color: "var(--pb-text-muted)",
+                fontWeight: 500,
               }}
             >
               {sourceLabel}
@@ -186,13 +188,12 @@ export function Sidebar({
                       justifyContent: "space-between",
                       gap: "6px",
                       minHeight: "32px",
-                      padding: "6px 8px",
-                      paddingLeft: `${10 + (ch.level - 1) * 14}px`,
-                      borderRadius: "6px",
+                      padding: "6px 12px",
+                      paddingLeft: `${12 + (ch.level - 1) * 14}px`,
+                      borderRadius: "999px",
                       border: "none",
-                      borderLeft: isActive ? "3px solid var(--pb-accent)" : "3px solid transparent",
-                      background: isActive ? "var(--pb-ai-bg)" : "transparent",
-                      color: isActive ? "var(--pb-accent)" : "var(--pb-text)",
+                      background: isActive ? "var(--pb-accent-tonal)" : "transparent",
+                      color: isActive ? "var(--pb-accent-tonal-text)" : "var(--pb-text)",
                       fontWeight: isActive ? 600 : 400,
                       fontSize: ch.level === 1 ? "0.84rem" : "0.8rem",
                       cursor: "pointer",

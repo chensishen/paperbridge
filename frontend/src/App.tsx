@@ -478,6 +478,9 @@ export function App(): React.ReactElement {
             position: "relative",
             overflow: "hidden",
             minHeight: 0,
+            gap: breakpoint === "narrow" ? "0px" : "var(--pb-pane-gap)",
+            padding: breakpoint === "narrow" ? "0 6px 8px" : "0 10px 10px",
+            background: "var(--pb-bg)",
           }}
         >
           <div
@@ -541,6 +544,9 @@ export function App(): React.ReactElement {
               display: "flex",
               flexDirection: "row",
               overflow: "hidden",
+              borderRadius: "var(--pb-pane-radius)",
+              background: "var(--pb-canvas-bg)",
+              boxShadow: "var(--pb-shadow-pane)",
             }}
           >
             <Reader

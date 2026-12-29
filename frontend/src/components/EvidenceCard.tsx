@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { EvidenceItem } from "../api/client";
 
 interface EvidenceCardProps {
@@ -12,23 +12,18 @@ export function EvidenceCard({
   paperFileMissing,
   onJumpToSource,
 }: EvidenceCardProps): React.ReactElement {
+  const [expanded, setExpanded] = useState(false);
+
   return (
     <div
       data-testid={`pb-evidence-card-${evidence.id}`}
-      style={{
-        border: "1px solid var(--pb-border-subtle)",
-        borderRadius: "8px",
-        padding: "8px 10px",
-        background: "var(--pb-surface-subtle)",
-      }}
+      className="pb-evidence-row"
     >
       <div
         style={{
           display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
+          alignItems: "flex-start",
           gap: "8px",
-          marginBottom: "6px",
         }}
       >
         <button
@@ -39,19 +34,41 @@ export function EvidenceCard({
             if (!paperFileMissing) onJumpToSource(evidence, e.currentTarget);
           }}
           style={{
-            minHeight: "26px",
-            padding: "2px 7px",
-            borderRadius: "4px",
-            border: "1px solid var(--pb-border-light)",
-            background: "var(--pb-surface-subtle)",
+            minHeight: "22px",
+            minWidth: "30px",
+            padding: "2px 6px",
+            borderRadius: "6px",
+            border: "none",
+            background: "var(--pb-accent-soft)",
             color: paperFileMissing ? "var(--pb-text-muted)" : "var(--pb-accent)",
-            fontWeight: 600,
-            fontSize: "0.76rem",
+            fontWeight: 700,
+            fontSize: "0.7rem",
+            lineHeight: 1.3,
+            flexShrink: 0,
+            marginTop: "1px",
             cursor: paperFileMissing ? "not-allowed" : "pointer",
           }}
         >
           p.{evidence.page}
         </button>
+
+        <blockquote
+          onClick={() => setExpanded((prev) => !prev)}
+          title={expanded ? "点击收起引文" : "点击展开完整引文"}
+          className={expanded ? undefined : "pb-evidence-quote-clamped"}
+          style={{
+            margin: 0,
+            flex: 1,
+            minWidth: 0,
+            fontFamily: "var(--pb-font-serif)",
+            fontSize: "0.76rem",
+            lineHeight: 1.42,
+            color: "var(--pb-text)",
+            cursor: "pointer",
+          }}
+        >
+          {evidence.quote}
+        </blockquote>
 
         <button
           type="button"
@@ -61,14 +78,19 @@ export function EvidenceCard({
             if (!paperFileMissing) onJumpToSource(evidence, e.currentTarget);
           }}
           style={{
-            minHeight: "28px",
-            padding: "2px 9px",
-            borderRadius: "4px",
-            border: "1px solid var(--pb-border)",
-            background: paperFileMissing ? "var(--pb-surface-subtle)" : "var(--pb-surface)",
+            minHeight: "24px",
+            minWidth: "28px",
+            padding: "2px 8px",
+            borderRadius: "999px",
+            border: "none",
+            background: "var(--pb-surface-subtle)",
             color: paperFileMissing ? "var(--pb-text-muted)" : "var(--pb-accent)",
-            fontSize: "0.78rem",
-            fontWeight: 500,
+            fontSize: "0.7rem",
+            fontWeight: 600,
+            lineHeight: 1.3,
+            flexShrink: 0,
+            marginTop: "1px",
+            whiteSpace: "nowrap",
             cursor: paperFileMissing ? "not-allowed" : "pointer",
           }}
         >
@@ -77,25 +99,10 @@ export function EvidenceCard({
       </div>
 
       {paperFileMissing && (
-        <div style={{ fontSize: "0.74rem", color: "var(--pb-warn)", marginBottom: "4px" }}>
+        <div style={{ fontSize: "0.72rem", color: "var(--pb-warn)", paddingLeft: "38px" }}>
           原始 PDF 文件已丢失，暂无法跳回原文
         </div>
       )}
-
-      <blockquote
-        style={{
-          margin: 0,
-          padding: "6px 10px",
-          borderLeft: "3px solid var(--pb-quote-border)",
-          borderRadius: "0 6px 6px 0",
-          background: "var(--pb-surface)",
-          fontFamily: "var(--pb-font-serif)",
-          fontSize: "0.82rem",
-          lineHeight: 1.55,
-        }}
-      >
-        {evidence.quote}
-      </blockquote>
     </div>
   );
 }

@@ -330,8 +330,8 @@ test("Home responsive layout across viewports, zero mobile overflow, brand SVG &
   await page.getByTestId("pb-file-input").setInputFiles(path.join(fixturesDir, "paper_outline.pdf"));
   await expect(page.getByTestId("pb-current-paper-title")).toContainText("BridgeNet");
 
-  // Reader TopBar should NOT add brand icon next to title (zero extra width, single line)
-  await expect(page.getByTestId("pb-reader-shell").getByTestId("pb-brand-logo")).toHaveCount(0);
+  // Reader TopBar shows the brand icon before PaperBridge and keeps title visible
+  await expect(page.getByTestId("pb-reader-shell").getByTestId("pb-brand-logo")).toBeVisible();
   const readerHeaderHeight1440 = await page.locator("header").evaluate((el) => el.getBoundingClientRect().height);
   expect(readerHeaderHeight1440).toBeLessThanOrEqual(60);
 

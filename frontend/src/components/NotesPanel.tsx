@@ -247,13 +247,14 @@ export function NotesPanel({
           onClick={onOpenExportPreview}
           style={{
             minHeight: "30px",
-            padding: "4px 10px",
-            borderRadius: "5px",
-            border: "1px solid var(--pb-border)",
-            background: "var(--pb-surface)",
-            color: "var(--pb-text)",
+            padding: "4px 12px",
+            borderRadius: "999px",
+            border: "none",
+            background: "var(--pb-surface-subtle)",
+            color: "var(--pb-accent)",
+            fontWeight: 600,
             cursor: "pointer",
-            fontSize: "0.8rem",
+            fontSize: "0.78rem",
           }}
         >
           导出 Markdown

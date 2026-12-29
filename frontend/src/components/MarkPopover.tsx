@@ -57,10 +57,10 @@ export function MarkPopover({
         width: `min(${popoverW}px, calc(100vw - 24px))`,
         zIndex: 950,
         background: "var(--pb-surface)",
-        border: "1px solid var(--pb-border-light)",
-        borderRadius: "12px",
+        border: "none",
+        borderRadius: "20px",
         boxShadow: "var(--pb-shadow-md)",
-        padding: "12px 14px",
+        padding: "14px 16px",
         display: "flex",
         flexDirection: "column",
         gap: "10px",
@@ -72,11 +72,11 @@ export function MarkPopover({
             style={{
               fontSize: "0.74rem",
               fontWeight: 700,
-              padding: "2px 7px",
+              padding: "2px 9px",
               borderRadius: "999px",
               background: "var(--pb-warn-bg)",
               color: "var(--pb-warn)",
-              border: "1px solid var(--pb-warn)",
+              border: "none",
               flexShrink: 0,
             }}
           >
@@ -118,7 +118,7 @@ export function MarkPopover({
         style={{
           margin: 0,
           padding: "7px 10px",
-          borderLeft: "3px solid #eab308",
+          borderLeft: "3px solid var(--pb-hl-border)",
           borderRadius: "0 6px 6px 0",
           background: "var(--pb-surface-subtle)",
           fontFamily: "var(--pb-font-serif)",
@@ -165,10 +165,10 @@ export function MarkPopover({
           placeholder="记录你对这段原文的理解或疑问…"
           style={{
             width: "100%",
-            padding: "7px 9px",
-            borderRadius: "7px",
-            border: "1px solid var(--pb-border-light)",
-            background: "var(--pb-surface)",
+            padding: "8px 12px",
+            borderRadius: "12px",
+            border: "1px solid transparent",
+            background: "var(--pb-surface-subtle)",
             color: "var(--pb-text)",
             fontSize: "0.84rem",
             lineHeight: 1.5,
@@ -188,11 +188,11 @@ export function MarkPopover({
               onClose();
             }}
             style={{
-              minHeight: "28px",
-              padding: "3px 9px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border-light)",
-              background: "var(--pb-surface)",
+              minHeight: "30px",
+              padding: "4px 12px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
               fontSize: "0.78rem",
               cursor: "pointer",
@@ -210,9 +210,9 @@ export function MarkPopover({
                 onClose();
               }}
               style={{
-                minHeight: "28px",
-                padding: "3px 9px",
-                borderRadius: "6px",
+                minHeight: "30px",
+                padding: "4px 12px",
+                borderRadius: "999px",
                 border: "none",
                 background: "var(--pb-danger)",
                 color: "#ffffff",
@@ -229,12 +229,13 @@ export function MarkPopover({
               data-testid="pb-mark-delete-btn"
               onClick={() => setConfirmingDelete(true)}
               style={{
-                minHeight: "28px",
-                padding: "3px 9px",
-                borderRadius: "6px",
-                border: "1px solid var(--pb-border-light)",
-                background: "var(--pb-surface)",
+                minHeight: "30px",
+                padding: "4px 12px",
+                borderRadius: "999px",
+                border: "none",
+                background: "var(--pb-danger-bg)",
                 color: "var(--pb-danger)",
+                fontWeight: 600,
                 fontSize: "0.78rem",
                 cursor: "pointer",
               }}

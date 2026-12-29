@@ -648,15 +648,63 @@ export function AdminPage({
       <div data-testid="pb-admin-page" className="pb-admin-page">
         {renderBrandHeader()}
         <main aria-label="管理员登录" className="pb-admin-main pb-admin-main--centered">
-          <section className="pb-admin-card pb-admin-card--narrow">
-            <div className="pb-admin-title-row">
-              <h1 className="pb-admin-title">管理员登录</h1>
-              {renderStatusPill()}
-            </div>
+          <div className="pb-admin-auth-shell">
+            <aside className="pb-admin-auth-aside" aria-label="后台功能概览">
+              <div className="pb-admin-auth-brand-block">
+                <img
+                  src="/paperbridge.svg"
+                  alt=""
+                  aria-hidden="true"
+                  width={44}
+                  height={44}
+                  className="pb-admin-auth-logo"
+                />
+                <h2 className="pb-admin-auth-heading">PaperBridge 安全管理台</h2>
+                <p className="pb-admin-auth-tagline">
+                  集中管控模型访问权限、协作分发凭证与会话生命周期，保障本地论文阅读工作台安全可控。
+                </p>
+              </div>
 
-            <p className="pb-admin-lead">
-              使用独立管理员凭据登录，可签发限时模型访问令牌、管理有效会话与重置共享模型访问密码。
-            </p>
+              <ul className="pb-admin-auth-features">
+                <li className="pb-admin-auth-feature">
+                  <span className="pb-admin-auth-feature-dot" aria-hidden="true">1</span>
+                  <div>
+                    <div className="pb-admin-auth-feature-title">签发限时模型令牌</div>
+                    <div className="pb-admin-auth-feature-desc">
+                      生成 pbllm_ 短期凭证（1 分钟–24 小时），无需向协作者暴露共享主密码。
+                    </div>
+                  </div>
+                </li>
+                <li className="pb-admin-auth-feature">
+                  <span className="pb-admin-auth-feature-dot" aria-hidden="true">2</span>
+                  <div>
+                    <div className="pb-admin-auth-feature-title">实时会话与吊销</div>
+                    <div className="pb-admin-auth-feature-desc">
+                      查看全部有效令牌及剩余时长，支持单条或一键全部撤销。
+                    </div>
+                  </div>
+                </li>
+                <li className="pb-admin-auth-feature">
+                  <span className="pb-admin-auth-feature-dot" aria-hidden="true">3</span>
+                  <div>
+                    <div className="pb-admin-auth-feature-title">重置共享访问密码</div>
+                    <div className="pb-admin-auth-feature-desc">
+                      更新后立即作废旧的模型解锁会话与限时令牌，当前管理会话保持登录。
+                    </div>
+                  </div>
+                </li>
+              </ul>
+            </aside>
+
+            <section className="pb-admin-auth-form-pane">
+              <div className="pb-admin-title-row">
+                <h1 className="pb-admin-title">管理员登录</h1>
+                {renderStatusPill()}
+              </div>
+
+              <p className="pb-admin-lead">
+                使用独立管理员凭据登录；登录会话仅保存在内存中，退出或刷新页面后需重新验证。
+              </p>
 
             {!providerSettings && refreshingProvider && (
               <div
@@ -734,7 +782,7 @@ export function AdminPage({
             <form
               noValidate
               aria-busy={loggingIn}
-              className="pb-admin-form"
+              className="pb-admin-form pb-admin-group"
               onSubmit={(e) => void handleLoginSubmit(e)}
             >
               <div className="pb-admin-field">
@@ -817,7 +865,8 @@ export function AdminPage({
                 {loggingIn ? "正在验证登录…" : "登录管理员后台"}
               </button>
             </form>
-          </section>
+            </section>
+          </div>
         </main>
       </div>
     );
@@ -843,43 +892,55 @@ export function AdminPage({
 
       <main aria-label="管理员令牌与密码工作台" className="pb-admin-main">
         <div className="pb-admin-workbench">
-          {/* Top summary strip */}
+          {/* Top summary strip + KPI tiles */}
           <section className="pb-admin-summary" aria-label="会话概览">
-            <div className="pb-admin-summary-info">
-              <h1 className="pb-admin-workbench-title">令牌与安全管理台</h1>
-              <div className="pb-admin-summary-meta">
-                <span>
-                  有效令牌：<strong>{tokens.length}</strong> 个（模型 {modelTokenCount} / 管理员{" "}
-                  {adminTokenCount}）
-                </span>
-                <span aria-hidden="true" className="pb-admin-dot">
-                  ·
-                </span>
-                <span>当前管理会话有效期至 {sessionExpiryText}</span>
+            <div className="pb-admin-summary-top">
+              <div className="pb-admin-summary-info">
+                <h1 className="pb-admin-workbench-title">令牌与安全管理台</h1>
+                <div className="pb-admin-summary-meta">
+                  <span>当前管理会话有效期至 {sessionExpiryText}</span>
+                </div>
+              </div>
+              <div className="pb-admin-summary-actions">
+                <button
+                  type="button"
+                  data-testid="pb-admin-refresh-tokens-btn"
+                  className="pb-admin-secondary-btn"
+                  disabled={loadingTokens || actionBusy || issuingToken}
+                  onClick={() => {
+                    setIssuedTokenResult(null);
+                    void fetchTokens();
+                  }}
+                >
+                  {loadingTokens ? "刷新中…" : "刷新列表"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="pb-admin-revoke-all-btn"
+                  className="pb-admin-danger-outline-btn"
+                  disabled={actionBusy || issuingToken}
+                  onClick={() => setPendingConfirm({ kind: "revoke-all" })}
+                >
+                  全部撤销（除当前）
+                </button>
               </div>
             </div>
-            <div className="pb-admin-summary-actions">
-              <button
-                type="button"
-                data-testid="pb-admin-refresh-tokens-btn"
-                className="pb-admin-secondary-btn"
-                disabled={loadingTokens || actionBusy || issuingToken}
-                onClick={() => {
-                  setIssuedTokenResult(null);
-                  void fetchTokens();
-                }}
-              >
-                {loadingTokens ? "刷新中…" : "刷新列表"}
-              </button>
-              <button
-                type="button"
-                data-testid="pb-admin-revoke-all-btn"
-                className="pb-admin-danger-outline-btn"
-                disabled={actionBusy || issuingToken}
-                onClick={() => setPendingConfirm({ kind: "revoke-all" })}
-              >
-                全部撤销（除当前）
-              </button>
+
+            <div className="pb-admin-stats-grid" aria-label="令牌统计">
+              <div className="pb-admin-stat-tile">
+                <span className="pb-admin-stat-label">有效令牌总数</span>
+                <span className="pb-admin-stat-value pb-admin-stat-value--accent">
+                  {tokens.length}
+                </span>
+              </div>
+              <div className="pb-admin-stat-tile">
+                <span className="pb-admin-stat-label">模型访问令牌</span>
+                <span className="pb-admin-stat-value">{modelTokenCount}</span>
+              </div>
+              <div className="pb-admin-stat-tile">
+                <span className="pb-admin-stat-label">管理员会话</span>
+                <span className="pb-admin-stat-value">{adminTokenCount}</span>
+              </div>
             </div>
           </section>
 
@@ -1120,7 +1181,7 @@ export function AdminPage({
                 <form
                   noValidate
                   aria-busy={issuingToken}
-                  className="pb-admin-form"
+                  className="pb-admin-form pb-admin-group"
                   onSubmit={(e) => void handleIssueSubmit(e)}
                 >
                   <div className="pb-admin-field">
@@ -1252,7 +1313,7 @@ export function AdminPage({
                 <form
                   noValidate
                   aria-busy={resettingPassword}
-                  className="pb-admin-form"
+                  className="pb-admin-form pb-admin-group"
                   onSubmit={handleResetPasswordSubmit}
                 >
                   <div className="pb-admin-field">

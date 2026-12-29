@@ -161,7 +161,8 @@ export function ExportPreview({
         position: "fixed",
         inset: 0,
         zIndex: 1450,
-        background: "rgba(15, 23, 42, 0.55)",
+        background: "rgba(15, 23, 42, 0.36)",
+        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -176,16 +177,16 @@ export function ExportPreview({
           display: "flex",
           flexDirection: "column",
           background: "var(--pb-surface)",
-          border: "1px solid var(--pb-border)",
-          borderRadius: "10px",
+          border: "none",
+          borderRadius: "24px",
           overflow: "hidden",
-          boxShadow: "0 12px 32px rgba(0,0,0,0.24)",
+          boxShadow: "var(--pb-shadow-md)",
         }}
       >
         <div
           style={{
-            padding: "14px 18px",
-            borderBottom: "1px solid var(--pb-border-light)",
+            padding: "16px 22px",
+            borderBottom: "1px solid var(--pb-border-subtle)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -202,7 +203,7 @@ export function ExportPreview({
             </div>
           </div>
 
-          <div role="tablist" aria-label="预览视图模式" style={{ display: "inline-flex", gap: "6px" }}>
+          <div role="tablist" aria-label="预览视图模式" style={{ display: "inline-flex", gap: "2px", padding: "2px", borderRadius: "999px", background: "var(--pb-surface-subtle)" }}>
             <button
               type="button"
               role="tab"
@@ -211,11 +212,12 @@ export function ExportPreview({
               onClick={() => setViewMode("rendered")}
               style={{
                 minHeight: "30px",
-                padding: "4px 10px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border)",
-                background: viewMode === "rendered" ? "var(--pb-accent)" : "var(--pb-surface)",
-                color: viewMode === "rendered" ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                padding: "4px 12px",
+                borderRadius: "999px",
+                border: "none",
+                background: viewMode === "rendered" ? "var(--pb-accent-tonal)" : "transparent",
+                color: viewMode === "rendered" ? "var(--pb-accent-tonal-text)" : "var(--pb-text-muted)",
+                fontWeight: viewMode === "rendered" ? 600 : 500,
                 cursor: "pointer",
               }}
             >
@@ -229,11 +231,12 @@ export function ExportPreview({
               onClick={() => setViewMode("raw")}
               style={{
                 minHeight: "30px",
-                padding: "4px 10px",
-                borderRadius: "5px",
-                border: "1px solid var(--pb-border)",
-                background: viewMode === "raw" ? "var(--pb-accent)" : "var(--pb-surface)",
-                color: viewMode === "raw" ? "var(--pb-accent-contrast)" : "var(--pb-text)",
+                padding: "4px 12px",
+                borderRadius: "999px",
+                border: "none",
+                background: viewMode === "raw" ? "var(--pb-accent-tonal)" : "transparent",
+                color: viewMode === "raw" ? "var(--pb-accent-tonal-text)" : "var(--pb-text-muted)",
+                fontWeight: viewMode === "raw" ? 600 : 500,
                 cursor: "pointer",
               }}
             >
@@ -285,12 +288,13 @@ export function ExportPreview({
             data-testid="pb-export-cancel-btn"
             onClick={onClose}
             style={{
-              minHeight: "34px",
-              padding: "6px 14px",
-              borderRadius: "6px",
-              border: "1px solid var(--pb-border)",
-              background: "var(--pb-surface)",
+              minHeight: "36px",
+              padding: "6px 16px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--pb-surface-subtle)",
               color: "var(--pb-text)",
+              fontWeight: 500,
               cursor: "pointer",
             }}
           >
@@ -302,9 +306,9 @@ export function ExportPreview({
             disabled={!data}
             onClick={handleDownload}
             style={{
-              minHeight: "34px",
-              padding: "6px 16px",
-              borderRadius: "6px",
+              minHeight: "36px",
+              padding: "6px 18px",
+              borderRadius: "999px",
               border: "none",
               background: "var(--pb-accent)",
               color: "var(--pb-accent-contrast)",

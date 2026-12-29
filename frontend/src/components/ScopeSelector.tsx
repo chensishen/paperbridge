@@ -41,9 +41,9 @@ export function ScopeSelector({
           alignItems: "center",
           gap: "2px",
           padding: "2px",
-          borderRadius: "6px",
+          borderRadius: "999px",
           background: "var(--pb-surface-subtle)",
-          border: "1px solid var(--pb-border-subtle)",
+          border: "none",
         }}
       >
         {options.map((opt) => {
@@ -65,9 +65,9 @@ export function ScopeSelector({
               }}
               style={{
                 minHeight: "26px",
-                padding: "2px 6px",
-                borderRadius: "5px",
-                border: checked ? "1px solid var(--pb-accent)" : "1px solid transparent",
+                padding: "2px 7px",
+                borderRadius: "999px",
+                border: "none",
                 background: checked ? "var(--pb-surface)" : "transparent",
                 color: !available
                   ? "var(--pb-text-muted)"
@@ -75,11 +75,11 @@ export function ScopeSelector({
                     ? "var(--pb-accent)"
                     : "var(--pb-text)",
                 fontWeight: checked ? 600 : 400,
-                fontSize: "0.74rem",
+                fontSize: "0.72rem",
                 whiteSpace: "nowrap",
                 boxShadow: checked ? "var(--pb-shadow-sm)" : "none",
                 cursor: available ? "pointer" : "not-allowed",
-                opacity: available ? 1 : 0.72,
+                opacity: available ? 1 : 0.68,
               }}
             >
               {opt.title}
